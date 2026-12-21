@@ -1,0 +1,147 @@
+import { Pool, PoolClient, types } from 'pg';
+
+// Les dates (type DATE) restent des textes AAAA-MM-JJ.
+types.setTypeParser(1082, (v: string) => v);
+
+const SCHEMA = `
+begin;
+select pg_advisory_xact_lock(4242017);
+create table if not exists settings (key text primary key, value text not null);
+create table if not exists orgs (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  kind text not null default 'Hôtel',
+  kiosk_token text not null unique,
+  min_depart int not null default 35,
+  min_recouche int not null default 20,
+  work_minutes int not null default 420,
+  housekeeping_poste text not null default 'Étages',
+  presets jsonb not null default '[]',
+  created_at timestamptz not null default now()
+);
+create table if not exists users (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  role text not null check (role in ('manager','employee')),
+  name text not null,
+  poste text not null default '',
+  contract text not null default 'salarie' check (contract in ('salarie','interim')),
+  mission_start date,
+  mission_end date,
+  weekly_hours numeric not null default 35,
+  identifier text unique,
+  password_hash text,
+  invite_token text unique,
+  badge_pin text,
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists users_org_pin on users(org_id, badge_pin) where badge_pin is not null and active;
+create table if not exists shifts (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  day date not null,
+  d_on boolean not null default true,
+  d_start text, d_end text, d_label text,
+  p_on boolean not null default false,
+  p_start text, p_end text, p_label text,
+  updated_at timestamptz not null default now()
+);
+create index if not exists shifts_org_day on shifts(org_id, day);
+create index if not exists shifts_user_day on shifts(user_id, day);
+create table if not exists notifications (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  week_start date,
+  title text not null,
+  body text not null default '',
+  created_at timestamptz not null default now(),
+  seen_at timestamptz
+);
+create index if not exists notif_user on notifications(user_id, seen_at);
+create index if not exists notif_week on notifications(org_id, week_start);
+create table if not exists clock_events (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  kind text not null check (kind in ('start','pause_start','pause_end','end')),
+  at timestamptz not null default now()
+);
+create index if not exists clock_user_at on clock_events(user_id, at);
+create table if not exists occupancy (
+  org_id uuid not null references orgs(id) on delete cascade,
+  day date not null,
+  departs int not null default 0,
+  recouches int not null default 0,
+  primary key (org_id, day)
+);
+create table if not exists push_subs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references users(id) on delete cascade,
+  endpoint text not null unique,
+  p256dh text not null,
+  auth text not null,
+  created_at timestamptz not null default now()
+);
+create table if not exists kiosk_fails (token text not null, at timestamptz not null default now());
+create index if not exists kiosk_fails_token on kiosk_fails(token, at);
+commit;
+`;
+
+let pool: Pool | null = null;
+let ready: Promise<void> | null = null;
+
+function getPool() {
+  if (pool) return pool;
+  const raw = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+  if (!raw) throw new Error("La base de données n'est pas branchée (variable DATABASE_URL manquante).");
+  const u = new URL(raw);
+  const local = ['localhost', '127.0.0.1', '::1'].includes(u.hostname);
+  for (const k of ['sslmode', 'channel_binding', 'pgbouncer', 'supa']) u.searchParams.delete(k);
+  pool = new Pool({ connectionString: u.toString(), ssl: local ? undefined : { rejectUnauthorized: false }, max: 5 });
+  return pool;
+}
+
+async function ensure() {
+  if (!ready) {
+    ready = getPool().query(SCHEMA).then(() => undefined);
+    ready.catch(() => { ready = null; });
+  }
+  return ready;
+}
+
+export async function q<T = any>(text: string, params: any[] = []): Promise<T[]> {
+  await ensure();
+  const r = await getPool().query(text, params);
+  return r.rows as T[];
+}
+
+export async function one<T = any>(text: string, params: any[] = []): Promise<T | null> {
+  const rows = await q<T>(text, params);
+  return rows[0] ?? null;
+}
+
+export async function tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
+  await ensure();
+  const c = await getPool().connect();
+  try {
+    await c.query('begin');
+    const r = await fn(c);
+    await c.query('commit');
+    return r;
+  } catch (e) {
+    await c.query('rollback').catch(() => {});
+    throw e;
+  } finally {
+    c.release();
+  }
+}
+
+export async function getSetting(key: string, make: () => string) {
+  const row = await one<{ value: string }>('select value from settings where key=$1', [key]);
+  if (row) return row.value;
+  await q('insert into settings(key, value) values ($1, $2) on conflict (key) do nothing', [key, make()]);
+  return (await one<{ value: string }>('select value from settings where key=$1', [key]))!.value;
+}

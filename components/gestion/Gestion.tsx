@@ -1,0 +1,51 @@
+'use client';
+import { useEffect, useState } from 'react';
+import { mondayOf, today } from '@/lib/util';
+import { Bell } from '../ui';
+import { Effectif } from './Effectif';
+import { Hours } from './Hours';
+import { Planning } from './Planning';
+import { Settings } from './Settings';
+import { Team } from './Team';
+
+const TABS = [['planning', 'Planning'], ['equipe', 'Équipe'], ['effectif', 'Effectif'], ['heures', 'Heures'], ['reglages', 'Réglages']] as const;
+type Tab = (typeof TABS)[number][0];
+
+export function Gestion({ orgName }: { orgName: string }) {
+  const [tab, setTabState] = useState<Tab>('planning');
+  const [start, setStart] = useState(mondayOf(today()));
+  useEffect(() => {
+    const read = () => {
+      const h = window.location.hash.slice(1) as Tab;
+      if (TABS.some(([k]) => k === h)) setTabState(h);
+    };
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
+  }, []);
+  const setTab = (t: Tab) => { setTabState(t); history.replaceState(null, '', `#${t}`); window.scrollTo(0, 0); };
+  return (
+    <>
+      <header className="top">
+        <div className="wrap">
+          <div className="row" style={{ gap: '10px 24px' }}>
+            <span className="brand"><Bell dark />Relève</span>
+            <nav className="tabs" aria-label="Espace responsable">
+              {TABS.map(([k, l]) => <button key={k} type="button" className="tab" aria-pressed={tab === k} onClick={() => setTab(k)}>{l}</button>)}
+            </nav>
+          </div>
+          <b>{orgName}</b>
+        </div>
+      </header>
+      <main className="wrap" style={{ paddingTop: 26, paddingBottom: 60 }}>
+        <div style={{ padding: '0 max(0px, 0vw)' }}>
+          {tab === 'planning' && <Planning start={start} setStart={setStart} goTeam={() => setTab('equipe')} />}
+          {tab === 'equipe' && <Team />}
+          {tab === 'effectif' && <Effectif start={start} setStart={setStart} goTeam={() => setTab('equipe')} />}
+          {tab === 'heures' && <Hours start={start} setStart={setStart} />}
+          {tab === 'reglages' && <Settings />}
+        </div>
+      </main>
+    </>
+  );
+}

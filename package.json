@@ -1,0 +1,29 @@
+{
+  "name": "releve",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "next": "^16.5.3",
+    "pg": "^8.23.1",
+    "react": "^19.2.9",
+    "react-dom": "^19.2.9",
+    "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/web-push": "^3.6.4",
+    "embedded-postgres": "^19.0.0-beta.20",
+    "typescript": "^5.9.3"
+  }
+}
