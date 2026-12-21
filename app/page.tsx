@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { DemoButton } from '@/components/Demo';
 
 function BigBell() {
   return (
@@ -39,9 +40,9 @@ export default function Home() {
             <p>Relève envoie le planning sur le téléphone de chaque employé, le prévient dès qu'il change, compte ses heures et vous dit quand il manque du monde.</p>
             <div className="row">
               <Link className="btn dark" href="/inscription">Créer mon établissement</Link>
-              <Link className="btn" style={{ borderColor: '#17130a', color: '#17130a' }} href="/connexion">J'ai déjà un compte</Link>
+              <DemoButton className="btn" label="Voir la démo sans compte" />
             </div>
-            <p className="small" style={{ margin: 0 }}>Pour les hôtels, les restaurants et toutes les équipes qui tournent.</p>
+            <p className="small" style={{ margin: 0 }}>Pour les hôtels, les restaurants et toutes les équipes qui tournent. Déjà inscrit ? <Link href="/connexion" style={{ color: '#17130a', fontWeight: 600 }}>Se connecter</Link></p>
           </div>
           <BigBell />
         </div>

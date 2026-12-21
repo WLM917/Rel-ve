@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { mondayOf, today } from '@/lib/util';
 import { Bell } from '../ui';
+import { DemoBarManager, type DemoInfo } from '../Demo';
 import { Effectif } from './Effectif';
 import { Hours } from './Hours';
 import { Planning } from './Planning';
@@ -11,7 +12,7 @@ import { Team } from './Team';
 const TABS = [['planning', 'Planning'], ['equipe', 'Équipe'], ['effectif', 'Effectif'], ['heures', 'Heures'], ['reglages', 'Réglages']] as const;
 type Tab = (typeof TABS)[number][0];
 
-export function Gestion({ orgName }: { orgName: string }) {
+export function Gestion({ orgName, demo }: { orgName: string; demo?: DemoInfo | null }) {
   const [tab, setTabState] = useState<Tab>('planning');
   const [start, setStart] = useState(mondayOf(today()));
   useEffect(() => {
@@ -37,6 +38,7 @@ export function Gestion({ orgName }: { orgName: string }) {
           <b>{orgName}</b>
         </div>
       </header>
+      {demo && <DemoBarManager demo={demo} />}
       <main className="wrap" style={{ paddingTop: 26, paddingBottom: 60 }}>
         <div style={{ padding: '0 max(0px, 0vw)' }}>
           {tab === 'planning' && <Planning start={start} setStart={setStart} goTeam={() => setTab('equipe')} />}

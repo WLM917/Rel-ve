@@ -42,7 +42,7 @@ export async function clearSession() {
 export type User = {
   id: string; org_id: string; role: 'manager' | 'employee'; name: string; poste: string;
   contract: 'salarie' | 'interim'; mission_start: string | null; mission_end: string | null;
-  weekly_hours: string; badge_pin: string | null; org_name: string; org_kind: string; expired?: boolean;
+  weekly_hours: string; badge_pin: string | null; org_name: string; org_kind: string; is_demo: boolean; expired?: boolean;
 };
 
 export async function currentUser(): Promise<User | null> {
@@ -57,7 +57,7 @@ export async function currentUser(): Promise<User | null> {
   if (!/^[0-9a-f-]{36}$/.test(id)) return null;
   const u = await one<User>(
     `select u.id, u.org_id, u.role, u.name, u.poste, u.contract, u.mission_start, u.mission_end, u.weekly_hours, u.badge_pin,
-            o.name as org_name, o.kind as org_kind
+            o.name as org_name, o.kind as org_kind, o.is_demo
        from users u join orgs o on o.id = u.org_id where u.id = $1 and u.active`, [id]);
   if (!u) return null;
   if (u.contract === 'interim' && u.mission_end && u.mission_end < today()) u.expired = true;

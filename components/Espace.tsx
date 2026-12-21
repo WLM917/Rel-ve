@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { addDays, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today } from '@/lib/util';
 import { api, Bell, logout, useAction, WeekNav } from './ui';
+import { DemoBarEmployee } from './Demo';
 
 type Me = { name: string; poste: string; org: string; pin: string | null; contract: string; missionStart: string | null; missionEnd: string | null };
 const TABS = [
@@ -11,7 +12,7 @@ const TABS = [
   ['profil', 'Profil', 'M12 12a4 4 0 1 0 0-8a4 4 0 0 0 0 8M4 21a8 8 0 0 1 16 0'],
 ] as const;
 
-export function Espace({ me }: { me: Me }) {
+export function Espace({ me, demo }: { me: Me; demo?: boolean }) {
   const [tab, setTab] = useState<string>('accueil');
   const [start, setStart] = useState(mondayOf(today()));
   useEffect(() => { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {}); }, []);
@@ -22,6 +23,7 @@ export function Espace({ me }: { me: Me }) {
         <span className="row" style={{ gap: 10 }}><Bell /><span style={{ font: '400 24px var(--title)', color: 'var(--gold2)' }}>Relève</span></span>
         <span className="mute small">{me.org}</span>
       </header>
+      {demo && <DemoBarEmployee name={me.name.split(' ')[0]} />}
       <main>
         {tab === 'accueil' && <Accueil me={me} goPlanning={() => go('planning')} goProfil={() => go('profil')} />}
         {tab === 'planning' && <PlanningEmp me={me} start={start} setStart={setStart} />}

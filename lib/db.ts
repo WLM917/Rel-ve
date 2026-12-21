@@ -19,6 +19,7 @@ create table if not exists orgs (
   presets jsonb not null default '[]',
   created_at timestamptz not null default now()
 );
+alter table orgs add column if not exists is_demo boolean not null default false;
 create table if not exists users (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references orgs(id) on delete cascade,

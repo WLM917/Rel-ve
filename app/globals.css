@@ -124,6 +124,8 @@ label.field { display: flex; flex-direction: column; gap: 5px; font-size: 15px; 
 .hero .wrap { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 24px; align-items: center; padding-top: 48px; padding-bottom: 0; }
 .hero h1 { font-size: clamp(36px, 6vw, 60px); }
 .hero p { font-size: 19px; max-width: 34em; }
+.hero .btn:not(.dark) { border-color: #17130a; color: #17130a; }
+.hero .err { color: #8a2a10; }
 .feat { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
 .feat .card h3 { font: 400 22px/1.15 var(--title); color: var(--gold2); margin-bottom: 6px; }
 @media (max-width: 760px) { .hero .wrap { grid-template-columns: 1fr; } }
