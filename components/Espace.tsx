@@ -14,7 +14,7 @@ const TABS = [
   ['profil', 'Profil', 'M12 12a4 4 0 1 0 0-8a4 4 0 0 0 0 8M4 21a8 8 0 0 1 16 0'],
 ] as const;
 
-export function Espace({ me, demo }: { me: Me; demo?: boolean }) {
+export function Espace({ me, demo, lead }: { me: Me; demo?: boolean; lead?: string | null }) {
   const [tab, setTab] = useState<string>('accueil');
   const [start, setStart] = useState(mondayOf(today()));
   const unread = useUnread();
@@ -33,6 +33,12 @@ export function Espace({ me, demo }: { me: Me; demo?: boolean }) {
         <span className="mute small">{me.org}</span>
       </header>
       {demo && <DemoBarEmployee name={me.name.split(' ')[0]} />}
+      {lead && (
+        <a href="/gestion" className="row between" style={{ margin: '10px 18px 0', padding: '12px 16px', borderRadius: 16, background: 'var(--gold2)', color: 'var(--dark)', textDecoration: 'none' }}>
+          <span><b>Vous êtes manager</b><br /><span className="small">{lead}</span></span>
+          <b>Gérer l'équipe →</b>
+        </a>
+      )}
       <main>
         {tab === 'accueil' && <Accueil me={me} goPlanning={() => go('planning')} goProfil={() => go('profil')} />}
         {tab === 'planning' && <PlanningEmp me={me} start={start} setStart={setStart} />}

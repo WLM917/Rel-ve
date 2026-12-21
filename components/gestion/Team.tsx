@@ -27,21 +27,21 @@ function guess(req: any, free: any[]) {
   return (free.find((p) => fold(p.name) === full) || free.find((p) => fold(p.name).split(/\s+/)[0] === first))?.id || 'new';
 }
 
-function Requests({ requests, team, reload }: { requests: any[]; team: any[]; reload: () => Promise<void> }) {
+function Requests({ requests, team, reload, me }: { requests: any[]; team: any[]; reload: () => Promise<void>; me: any }) {
   const free = team.filter((p) => !p.activated);
   return (
     <div className="card stack" style={{ border: '1px solid var(--gold)', gap: 12 }}>
       <h3>Demandes pour rejoindre l'équipe ({requests.length})</h3>
       <div className="soft small">Ces personnes ont cherché votre établissement dans l'appli. Acceptez seulement celles qui travaillent chez vous : une fois acceptées, elles voient leur planning et les messages de l'équipe, jamais votre espace responsable.</div>
-      {requests.map((r) => <Request key={r.id} r={r} free={free} reload={reload} />)}
+      {requests.map((r) => <Request key={r.id} r={r} free={free} reload={reload} only={!me.all && me.postes.length === 1 ? me.postes[0] : ''} />)}
       <datalist id="postes-rq">{POSTES.map((p) => <option key={p} value={p} />)}</datalist>
     </div>
   );
 }
 
-function Request({ r, free, reload }: any) {
+function Request({ r, free, reload, only }: any) {
   const [linkTo, setLinkTo] = useState<string>(() => guess(r, free));
-  const [poste, setPoste] = useState('');
+  const [poste, setPoste] = useState(only || '');
   const [hours, setHours] = useState(35);
   const [refuse, setRefuse] = useState(false);
   const a = useAction();
@@ -84,43 +84,51 @@ function Request({ r, free, reload }: any) {
 export function Team() {
   const [list, setList] = useState<any[] | null>(null);
   const [reqs, setReqs] = useState<any[]>([]);
+  const [me, setMe] = useState<any>({ owner: true, all: true, postes: [] });
   const [adding, setAdding] = useState(false);
   const [fresh, setFresh] = useState('');
   const [origin, setOrigin] = useState('');
   const a = useAction();
-  const load = useCallback(async () => { const r = await api('/api/manager?view=team'); setList(r.team); setReqs(r.requests || []); }, []);
+  const load = useCallback(async () => { const r = await api('/api/manager?view=team'); setList(r.team); setReqs(r.requests || []); if (r.me) setMe(r.me); }, []);
   useEffect(() => { setOrigin(window.location.origin); load().catch((e) => a.setErr(e.message)); }, [load]);
 
   if (!list) return <p className="mute">{a.err || 'Chargement…'}</p>;
+  const postes = [...new Set([...list.map((p) => (p.poste || '').trim()).filter(Boolean), ...(me.postes || [])])].sort();
+  const ctx = { me, postes };
   return (
     <div className="stack" style={{ gap: 18 }}>
       <div className="row between">
         <h1>Mon équipe</h1>
         {!adding && <button className="btn gold" onClick={() => setAdding(true)}>Ajouter une personne</button>}
       </div>
-      {reqs.length > 0 && <Requests requests={reqs} team={list} reload={load} />}
+      {reqs.length > 0 && <Requests requests={reqs} team={list} reload={load} me={me} />}
+      {!me.owner && <div className="card line soft small">Vous êtes manager{me.all ? '' : ` de : ${me.postes.join(', ')}`}. Vous voyez et gérez {me.all ? 'toute l’équipe' : 'les personnes de ces postes'}. Les réglages de l'établissement, l'abonnement et la nomination des managers restent au responsable.</div>}
       <div className="soft">Deux façons de faire entrer quelqu'un : il télécharge l'appli, choisit « Je suis employé » et cherche votre établissement (sa demande arrive ici), ou vous l'ajoutez vous-même et lui envoyez son lien par SMS ou WhatsApp. Chacun a aussi un code à 4 chiffres pour la badgeuse.</div>
       {adding && (
-        <PersonForm initial={blank} title="Nouvelle personne" onCancel={() => setAdding(false)}
+        <PersonForm ctx={ctx} initial={{ ...blank, poste: !me.all && me.postes.length === 1 ? me.postes[0] : '' }} title="Nouvelle personne" onCancel={() => setAdding(false)}
           onSave={async (f: any) => { const r = await api('/api/manager', { action: 'employee-add', ...f }); setAdding(false); setFresh(r.id); await load(); }} />
       )}
       {list.length === 0 && !adding && <div className="card mute">Personne pour l'instant.</div>}
       <div className="grid2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))' }}>
-        {list.map((p) => <Person key={p.id} p={p} origin={origin} fresh={p.id === fresh} reload={load} />)}
+        {list.map((p) => <Person key={p.id} p={p} ctx={ctx} origin={origin} fresh={p.id === fresh} reload={load} />)}
       </div>
     </div>
   );
 }
 
-function Person({ p, origin, fresh, reload }: any) {
+const leadLabel = (p: any) => (p.lead_postes?.length ? p.lead_postes.join(', ') : 'tous les services');
+
+function Person({ p, ctx, origin, fresh, reload }: any) {
+  const locked = !ctx.me.owner && p.is_lead && p.id !== ctx.me.id;
+  const self = p.id === ctx.me.id;
   const [edit, setEdit] = useState(false);
   const [confirm, setConfirm] = useState<'' | 'reset' | 'remove'>('');
   const a = useAction();
   const link = p.invite_token ? `${origin}/invitation/${p.invite_token}` : '';
   if (edit) {
     return (
-      <PersonForm title={`Modifier ${p.name}`} onCancel={() => setEdit(false)}
-        initial={{ name: p.name, poste: p.poste, contract: p.contract, missionStart: p.mission_start || today(), missionEnd: p.mission_end || '', weeklyHours: Number(p.weekly_hours) }}
+      <PersonForm ctx={ctx} title={`Modifier ${p.name}`} onCancel={() => setEdit(false)}
+        initial={{ name: p.name, poste: p.poste, contract: p.contract, missionStart: p.mission_start || today(), missionEnd: p.mission_end || '', weeklyHours: Number(p.weekly_hours), lead: !!p.is_lead, leadPostes: p.lead_postes || [] }}
         onSave={async (f: any) => { await api('/api/manager', { action: 'employee-update', id: p.id, ...f }); setEdit(false); await reload(); }} />
     );
   }
@@ -129,8 +137,12 @@ function Person({ p, origin, fresh, reload }: any) {
     <div className={`card stack${fresh ? ' line' : ''}`} style={{ gap: 10, borderColor: fresh ? 'var(--gold)' : undefined }}>
       <div className="row between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
         <div><h3>{p.name}</h3><div className="mute small">{p.poste || 'Poste non indiqué'} · {Number(p.weekly_hours)} h par semaine</div></div>
-        {p.contract === 'interim' ? <span className="pill gold">Intérim</span> : <span className="pill">Salarié</span>}
+        <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+          {p.is_lead && <span className="pill gold">Manager</span>}
+          {p.contract === 'interim' ? <span className="pill gold">Intérim</span> : <span className="pill">Salarié</span>}
+        </div>
       </div>
+      {p.is_lead && <div className="soft small">Gère : {leadLabel(p)}</div>}
       {p.contract === 'interim' && <div className="soft small">Mission du {dayMonth(p.mission_start)} au {dayMonth(p.mission_end)}</div>}
       <div className="row between">
         <span className="soft">Code badgeuse</span>
@@ -149,11 +161,13 @@ function Person({ p, origin, fresh, reload }: any) {
           </div>
         </div>
       )}
-      <div className="row">
-        <button className="btn small" onClick={() => setEdit(true)}>Modifier</button>
-        <button className="btn small" onClick={() => setConfirm('reset')}>Nouveau lien</button>
-        <button className="btn small danger" onClick={() => setConfirm('remove')}>Retirer</button>
-      </div>
+      {locked ? <div className="mute small">Seul le responsable peut modifier la fiche d'un autre manager.</div> : (
+        <div className="row">
+          <button className="btn small" onClick={() => setEdit(true)}>Modifier</button>
+          <button className="btn small" onClick={() => setConfirm('reset')}>Nouveau lien</button>
+          {!self && <button className="btn small danger" onClick={() => setConfirm('remove')}>Retirer</button>}
+        </div>
+      )}
       {confirm && (
         <div className="card line stack" style={{ gap: 8 }}>
           <div className="soft small">{confirm === 'reset'
@@ -170,8 +184,11 @@ function Person({ p, origin, fresh, reload }: any) {
   );
 }
 
-function PersonForm({ initial, title, onSave, onCancel }: any) {
-  const [f, setF] = useState(initial);
+function PersonForm({ ctx, initial, title, onSave, onCancel }: any) {
+  const [f, setF] = useState({ lead: false, leadPostes: [], ...initial });
+  const owner = ctx?.me?.owner;
+  const allowed: string[] = ctx && !ctx.me.all ? ctx.me.postes : POSTES;
+  const toggle = (poste: string) => setF({ ...f, leadPostes: f.leadPostes.includes(poste) ? f.leadPostes.filter((x: string) => x !== poste) : [...f.leadPostes, poste] });
   const a = useAction();
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   const id = (k: string) => `pf-${k}-${title.length}`;
@@ -181,9 +198,9 @@ function PersonForm({ initial, title, onSave, onCancel }: any) {
       <div className="grid2">
         <label className="field" htmlFor={id('n')}>Prénom et nom<input id={id('n')} className="input" value={f.name} onChange={set('name')} required maxLength={80} /></label>
         <label className="field" htmlFor={id('p')}>Poste
-          <input id={id('p')} className="input" list="postes" value={f.poste} onChange={set('poste')} maxLength={40} placeholder="Réception, Étages…" />
+          <input id={id('p')} className="input" list={`postes-${title.length}`} value={f.poste} onChange={set('poste')} maxLength={40} placeholder={allowed.slice(0, 2).join(', ') + '…'} />
         </label>
-        <datalist id="postes">{POSTES.map((p) => <option key={p} value={p} />)}</datalist>
+        <datalist id={`postes-${title.length}`}>{allowed.map((p) => <option key={p} value={p} />)}</datalist>
         <label className="field" htmlFor={id('h')}>Heures par semaine<input id={id('h')} className="input" type="number" min={0} max={60} step={0.5} value={f.weeklyHours} onChange={set('weeklyHours')} /></label>
       </div>
       <div className="chips">
@@ -197,6 +214,28 @@ function PersonForm({ initial, title, onSave, onCancel }: any) {
         </div>
       )}
       {f.contract === 'interim' && <div className="mute small">Son planning s'affiche jusqu'au dernier jour de mission, puis son accès se ferme tout seul.</div>}
+      {owner && (
+        <div className="card line stack" style={{ gap: 10 }}>
+          <b>Rôle dans l'appli</b>
+          <div className="chips">
+            <button type="button" className="chip" aria-pressed={!f.lead} onClick={() => setF({ ...f, lead: false })}>Employé</button>
+            <button type="button" className="chip" aria-pressed={f.lead} onClick={() => setF({ ...f, lead: true })}>Manager</button>
+          </div>
+          {f.lead && (
+            <>
+              <div className="soft small">Un manager garde son planning et son code badgeuse. En plus, pour les services cochés, il fait le planning, suit les heures, accepte les nouveaux et écrit les annonces. Il ne voit ni les réglages ni l'abonnement.</div>
+              <div className="field">Il gère
+                <div className="chips">
+                  <button type="button" className="chip" aria-pressed={f.leadPostes.length === 0} onClick={() => setF({ ...f, leadPostes: [] })}>Tous les services</button>
+                  {[...new Set([...(ctx.postes || []), ...f.leadPostes])].map((p: string) => (
+                    <button type="button" key={p} className="chip" aria-pressed={f.leadPostes.includes(p)} onClick={() => toggle(p)}>{p}</button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
       <div className="err" role="alert">{a.err}</div>
       <div className="row">
         <button className="btn gold" disabled={a.busy}>Enregistrer</button>

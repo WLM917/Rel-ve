@@ -43,7 +43,12 @@ export type User = {
   id: string; org_id: string; role: 'manager' | 'employee'; name: string; poste: string;
   contract: 'salarie' | 'interim'; mission_start: string | null; mission_end: string | null;
   weekly_hours: string; badge_pin: string | null; org_name: string; org_kind: string; is_demo: boolean; created_at: string; expired?: boolean;
+  is_lead: boolean; lead_postes: string[];
 };
+
+// Peut gérer une équipe : le responsable de l'établissement, ou un employé nommé manager (dont la mission n'est pas finie).
+export const isBoss = (u: Pick<User, 'role' | 'is_lead' | 'expired'>) => u.role === 'manager' || (u.is_lead && !u.expired);
+export const normPoste = (p: string | null | undefined) => String(p || '').trim().toLowerCase();
 
 export async function currentUser(): Promise<User | null> {
   const raw = (await cookies()).get(COOKIE)?.value;
@@ -57,6 +62,7 @@ export async function currentUser(): Promise<User | null> {
   if (!/^[0-9a-f-]{36}$/.test(id)) return null;
   const u = await one<User>(
     `select u.id, u.org_id, u.created_at, u.role, u.name, u.poste, u.contract, u.mission_start, u.mission_end, u.weekly_hours, u.badge_pin,
+            u.is_lead, u.lead_postes,
             o.name as org_name, o.kind as org_kind, o.is_demo
        from users u join orgs o on o.id = u.org_id where u.id = $1 and u.active`, [id]);
   if (!u) return null;

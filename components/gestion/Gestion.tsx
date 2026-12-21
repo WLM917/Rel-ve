@@ -14,7 +14,10 @@ const TABS = [['planning', 'Planning'], ['messages', 'Messages'], ['equipe', 'É
 type Tab = (typeof TABS)[number][0];
 const DOT = { marginLeft: 6, background: 'var(--minus)', color: '#fff', border: 0, minHeight: 20, padding: '0 7px' };
 
-export function Gestion({ orgName, demo }: { orgName: string; demo?: DemoInfo | null }) {
+export type Scope = { owner: boolean; name: string; label: string; housekeeping: boolean };
+
+export function Gestion({ orgName, demo, scope }: { orgName: string; demo?: DemoInfo | null; scope: Scope }) {
+  const tabs = TABS.filter(([k]) => (k !== 'reglages' || scope.owner) && (k !== 'effectif' || scope.housekeeping));
   const [tab, setTabState] = useState<Tab>('planning');
   const [start, setStart] = useState(mondayOf(today()));
   const unread = useUnread();
@@ -22,7 +25,7 @@ export function Gestion({ orgName, demo }: { orgName: string; demo?: DemoInfo | 
   useEffect(() => {
     const read = () => {
       const h = window.location.hash.slice(1) as Tab;
-      if (TABS.some(([k]) => k === h)) setTabState(h);
+      if (tabs.some(([k]) => k === h)) setTabState(h);
     };
     read();
     window.addEventListener('hashchange', read);
@@ -36,10 +39,15 @@ export function Gestion({ orgName, demo }: { orgName: string; demo?: DemoInfo | 
           <div className="row" style={{ gap: '10px 24px' }}>
             <span className="brand"><Bell dark />Relève</span>
             <nav className="tabs" aria-label="Espace responsable">
-              {TABS.map(([k, l]) => <button key={k} type="button" className="tab" aria-pressed={tab === k} onClick={() => setTab(k)}>{l}{k === 'messages' && unread > 0 && tab !== 'messages' ? <span className="pill" style={DOT}>{unread}</span> : null}{k === 'equipe' && pending > 0 ? <span className="pill" style={DOT} aria-label={`${pending} demande(s) en attente`}>{pending}</span> : null}</button>)}
+              {tabs.map(([k, l]) => <button key={k} type="button" className="tab" aria-pressed={tab === k} onClick={() => setTab(k)}>{l}{k === 'messages' && unread > 0 && tab !== 'messages' ? <span className="pill" style={DOT}>{unread}</span> : null}{k === 'equipe' && pending > 0 ? <span className="pill" style={DOT} aria-label={`${pending} demande(s) en attente`}>{pending}</span> : null}</button>)}
             </nav>
           </div>
-          <b>{orgName}</b>
+          {scope.owner ? <b>{orgName}</b> : (
+            <div className="row" style={{ gap: 10 }}>
+              <span className="small" style={{ textAlign: 'right' }}><b>{orgName}</b><br />Manager · {scope.label}</span>
+              <a className="btn dark small" href="/espace">Mon planning</a>
+            </div>
+          )}
         </div>
       </header>
       {demo && <DemoBarManager demo={demo} />}

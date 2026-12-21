@@ -1,4 +1,4 @@
-import { currentUser, newToken, uniquePin } from '@/lib/auth';
+import { currentUser, isBoss, newToken, normPoste, uniquePin, type User } from '@/lib/auth';
 import { one, q, tx } from '@/lib/db';
 import { sessionsFor } from '@/lib/hours';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
@@ -9,10 +9,45 @@ import {
 
 export const dynamic = 'force-dynamic';
 
-async function manager() {
+// Qui gère, et quoi : le responsable voit tout ; un manager ne voit que les postes qu'on lui a confiés (et lui-même).
+type Ctx = { u: User; org: string; owner: boolean; all: boolean; postes: string[]; housekeeping: boolean };
+
+async function manager(): Promise<Ctx> {
   const u = await currentUser();
-  if (!u || u.role !== 'manager') throw new AuthError('Connectez-vous avec un compte responsable.');
-  return u;
+  if (!u || !isBoss(u)) throw new AuthError('Connectez-vous avec un compte responsable ou manager.');
+  const owner = u.role === 'manager';
+  const postes = owner ? [] : (u.lead_postes || []).map(normPoste).filter(Boolean);
+  const all = owner || postes.length === 0;
+  const o = await one<{ housekeeping_poste: string }>('select housekeeping_poste from orgs where id = $1', [u.org_id]);
+  return { u, org: u.org_id, owner, all, postes, housekeeping: all || postes.includes(normPoste(o?.housekeeping_poste)) };
+}
+
+const sees = (c: Ctx, p: { id: string; poste: string }) => c.all || p.id === c.u.id || c.postes.includes(normPoste(p.poste));
+
+function ownerOnly(c: Ctx) {
+  if (!c.owner) throw new UserError("Seul le responsable de l'établissement peut faire ça.");
+}
+
+function housekeepingOnly(c: Ctx) {
+  if (!c.housekeeping) throw new UserError("L'effectif des étages est géré par le responsable ou le manager des étages.");
+}
+
+function checkPoste(c: Ctx, poste: string) {
+  if (c.all || c.postes.includes(normPoste(poste))) return;
+  throw new UserError(`Vous gérez seulement : ${c.u.lead_postes.join(', ')}. Choisissez un de ces postes.`);
+}
+
+async function allowedIds(c: Ctx) {
+  const rows = await q<{ id: string; poste: string }>(
+    `select id, poste from users where org_id = $1 and role = 'employee' and active`, [c.org]);
+  return rows.filter((r) => sees(c, r)).map((r) => r.id);
+}
+
+function leadFields(b: any) {
+  const lead = b.lead === true;
+  const raw: string[] = lead && Array.isArray(b.leadPostes) ? b.leadPostes.map((p: unknown) => str(p, 40)).filter(Boolean) : [];
+  const postes = [...new Map(raw.map((p) => [normPoste(p), p])).values()].slice(0, 12);
+  return { lead, postes };
 }
 
 const startOf = (v: unknown) => mondayOf(isDate(v) ? v : today());
@@ -35,21 +70,26 @@ function activeEmployees(orgId: string, start: string, end: string) {
       order by poste, name`, [orgId, start, end]);
 }
 
-async function weekView(orgId: string, start: string) {
+async function weekView(c: Ctx, start: string) {
+  const orgId = c.org;
   const end = addDays(start, 6);
-  const [employees, shifts, seenRows, org] = await Promise.all([
+  const [allEmployees, allShifts, allSeen, org] = await Promise.all([
     activeEmployees(orgId, start, end),
     q<Shift>(
       `select id, user_id, day, d_on, d_start, d_end, d_label, p_on, p_start, p_end, p_label
          from shifts where org_id = $1 and day between $2 and $3
         order by day, coalesce(d_start, p_start)`, [orgId, start, end]),
-    q<{ user_id: string; name: string; seen: boolean }>(
-      `select n.user_id, u.name, bool_and(n.seen_at is not null) as seen
+    q<{ user_id: string; name: string; seen: boolean; poste: string }>(
+      `select n.user_id, u.name, u.poste, bool_and(n.seen_at is not null) as seen
          from notifications n join users u on u.id = n.user_id
         where n.org_id = $1 and n.week_start = $2 and u.active
-        group by n.user_id, u.name order by u.name`, [orgId, start]),
+        group by n.user_id, u.name, u.poste order by u.name`, [orgId, start]),
     one<{ presets: Preset[] }>('select presets from orgs where id = $1', [orgId]),
   ]);
+  const employees = allEmployees.filter((e: any) => sees(c, e));
+  const mine = new Set(employees.map((e: any) => e.id));
+  const shifts = allShifts.filter((s) => mine.has(s.user_id));
+  const seenRows = allSeen.filter((r) => sees(c, { id: r.user_id, poste: r.poste }));
   return {
     start, label: weekLabel(start), days: weekDays(start), employees,
     shifts: shifts.map((s) => ({ ...s, dirty: isDirty(s) })),
@@ -73,11 +113,12 @@ async function peopleCount(orgId: string) {
   return r?.n || 0;
 }
 
-function team(orgId: string) {
-  return q(
+async function team(c: Ctx) {
+  const rows = await q<any>(
     `select id, name, poste, contract, mission_start, mission_end, weekly_hours, badge_pin, invite_token,
-            (password_hash is not null) as activated
-       from users where org_id = $1 and role = 'employee' and active order by name`, [orgId]);
+            (password_hash is not null) as activated, is_lead, lead_postes
+       from users where org_id = $1 and role = 'employee' and active order by name`, [c.org]);
+  return rows.filter((r) => sees(c, r));
 }
 
 async function effectifView(orgId: string, start: string) {
@@ -107,9 +148,10 @@ async function effectifView(orgId: string, start: string) {
   return { start, label: weekLabel(start), org, days, gap, interimsNeeded: Math.ceil(gap / 5), interims, filled: occ.length > 0 };
 }
 
-async function hoursView(orgId: string, start: string) {
+async function hoursView(c: Ctx, start: string) {
+  const orgId = c.org;
   const end = addDays(start, 6);
-  const employees = await activeEmployees(orgId, start, end);
+  const employees = (await activeEmployees(orgId, start, end)).filter((e: any) => sees(c, e));
   const shifts = await q<{ user_id: string; day: string; d_start: string; d_end: string }>(
     'select user_id, day, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on', [orgId, start, end]);
   const t = today();
@@ -132,30 +174,40 @@ async function hoursView(orgId: string, start: string) {
 }
 
 export const GET = guard(async (req) => {
-  const m = await manager();
+  const c = await manager();
   const p = new URL(req.url).searchParams;
   const start = startOf(p.get('start'));
   switch (p.get('view')) {
-    case 'week': return ok(await weekView(m.org_id, start));
-    case 'team': return ok({ team: await team(m.org_id), requests: await requests(m.org_id) });
-    case 'pending': return ok({ pending: (await requests(m.org_id)).length });
-    case 'effectif': return ok(await effectifView(m.org_id, start));
-    case 'hours': return ok(await hoursView(m.org_id, start));
+    case 'week': return ok(await weekView(c, start));
+    case 'team': return ok({
+      team: await team(c), requests: await requests(c.org),
+      me: { id: c.u.id, owner: c.owner, all: c.all, postes: c.u.lead_postes || [] },
+    });
+    case 'pending': return ok({ pending: (await requests(c.org)).length });
+    case 'effectif': housekeepingOnly(c); return ok(await effectifView(c.org, start));
+    case 'hours': return ok(await hoursView(c, start));
     case 'settings':
+      ownerOnly(c);
       return ok({
-        org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo from orgs where id = $1', [m.org_id]),
-        people: await peopleCount(m.org_id),
+        org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo from orgs where id = $1', [c.org]),
+        people: await peopleCount(c.org),
       });
     default: return fail('Vue inconnue.');
   }
 });
 
-async function employeeOf(orgId: string, id: unknown) {
+async function employeeOf(c: Ctx, id: unknown) {
   const e = await one<any>(
-    `select id, name, contract, mission_start, mission_end from users where id::text = $1 and org_id = $2 and role = 'employee' and active`,
-    [String(id || ''), orgId]);
-  if (!e) throw new UserError('Employé introuvable.');
+    `select id, name, poste, contract, mission_start, mission_end, is_lead from users
+      where id::text = $1 and org_id = $2 and role = 'employee' and active`,
+    [String(id || ''), c.org]);
+  if (!e || !sees(c, e)) throw new UserError('Employé introuvable dans votre équipe.');
   return e;
+}
+
+// Un manager ne touche pas à la fiche d'un autre manager : c'est le rôle du responsable.
+function notOtherLead(c: Ctx, e: any) {
+  if (!c.owner && e.is_lead && e.id !== c.u.id) throw new UserError("Seul le responsable peut modifier la fiche d'un autre manager.");
 }
 
 function employeeFields(b: any) {
@@ -174,13 +226,13 @@ function employeeFields(b: any) {
 }
 
 export const POST = guard(async (req) => {
-  const m = await manager();
-  const org = m.org_id;
+  const c = await manager();
+  const org = c.org;
   const b = await readBody(req);
 
   switch (b.action) {
     case 'shift-save': {
-      const e = await employeeOf(org, b.userId);
+      const e = await employeeOf(c, b.userId);
       if (!isDate(b.day)) throw new UserError('Jour invalide.');
       if (!isTime(b.start) || !isTime(b.end)) throw new UserError('Horaires invalides (format 07:00).');
       if (e.contract === 'interim' && (b.day < e.mission_start || b.day > e.mission_end))
@@ -200,6 +252,9 @@ export const POST = guard(async (req) => {
 
     case 'shift-delete': {
       const id = String(b.id || '');
+      const owner = await one<{ id: string; poste: string }>(
+        'select u.id, u.poste from shifts s join users u on u.id = s.user_id where s.id::text = $1 and s.org_id = $2', [id, org]);
+      if (!owner || !sees(c, owner)) throw new UserError('Horaire introuvable.');
       const gone = await q('delete from shifts where id::text = $1 and org_id = $2 and p_on = false returning id', [id, org]);
       if (!gone.length) await q('update shifts set d_on = false, updated_at = now() where id::text = $1 and org_id = $2', [id, org]);
       return ok();
@@ -207,12 +262,14 @@ export const POST = guard(async (req) => {
 
     case 'publish': {
       const start = startOf(b.start), end = addDays(start, 6);
-      const res = await tx(async (c) => {
-        const rows: Shift[] = (await c.query(
+      const ids = await allowedIds(c);
+      const res = await tx(async (db) => {
+        const rows: Shift[] = (await db.query(
           `select s.* from shifts s join users u on u.id = s.user_id
-            where s.org_id = $1 and s.day between $2 and $3 and u.active for update of s`, [org, start, end])).rows;
+            where s.org_id = $1 and s.day between $2 and $3 and u.active and s.user_id = any($4::uuid[]) for update of s`,
+          [org, start, end, ids])).rows;
         if (!rows.some(isDirty)) return null;
-        const before = (await c.query('select 1 from notifications where org_id = $1 and week_start = $2 limit 1', [org, start])).rows.length > 0
+        const before = (await db.query('select 1 from notifications where org_id = $1 and week_start = $2 limit 1', [org, start])).rows.length > 0
           || rows.some((r) => r.p_on);
         const users = [...new Set(rows.map((r) => r.user_id))];
         const fmt = (list: Shift[], pre: 'd' | 'p') =>
@@ -231,12 +288,13 @@ export const POST = guard(async (req) => {
             ? { userId, title: `Votre planning ${weekLabel(start)} a changé`, body: lines.join('\n') }
             : { userId, title: `Votre planning ${weekLabel(start)} est disponible`, body: lines.join('\n') });
         }
-        await c.query('delete from shifts where org_id = $1 and day between $2 and $3 and d_on = false', [org, start, end]);
-        await c.query(
+        await db.query('delete from shifts where org_id = $1 and day between $2 and $3 and d_on = false and user_id = any($4::uuid[])',
+          [org, start, end, ids]);
+        await db.query(
           `update shifts set p_on = d_on, p_start = d_start, p_end = d_end, p_label = d_label
-            where org_id = $1 and day between $2 and $3`, [org, start, end]);
+            where org_id = $1 and day between $2 and $3 and user_id = any($4::uuid[])`, [org, start, end, ids]);
         for (const n of notes)
-          await c.query('insert into notifications(org_id, user_id, week_start, title, body) values ($1, $2, $3, $4, $5)',
+          await db.query('insert into notifications(org_id, user_id, week_start, title, body) values ($1, $2, $3, $4, $5)',
             [org, n.userId, start, n.title, n.body]);
         return notes;
       });
@@ -252,17 +310,19 @@ export const POST = guard(async (req) => {
         `insert into shifts(org_id, user_id, day, d_start, d_end, d_label)
          select s.org_id, s.user_id, s.day + 7, s.d_start, s.d_end, s.d_label
            from shifts s join users u on u.id = s.user_id
-          where s.org_id = $1 and s.day between $2 and $3 and s.d_on and u.active
+          where s.org_id = $1 and s.day between $2 and $3 and s.d_on and u.active and s.user_id = any($4::uuid[])
             and not exists (select 1 from shifts t where t.user_id = s.user_id and t.day = s.day + 7 and t.d_on)
             and not (u.contract = 'interim' and (s.day + 7 > u.mission_end or s.day + 7 < u.mission_start))
-         returning id`, [org, start, end]);
+         returning id`, [org, start, end, await allowedIds(c)]);
       return ok({ copied: r.length });
     }
 
     case 'remind': {
       const start = startOf(b.start);
-      const rows = await q<{ user_id: string }>(
-        `select distinct user_id from notifications where org_id = $1 and week_start = $2 and seen_at is null`, [org, start]);
+      const ids = new Set(await allowedIds(c));
+      const rows = (await q<{ user_id: string }>(
+        `select distinct user_id from notifications where org_id = $1 and week_start = $2 and seen_at is null`, [org, start]))
+        .filter((r) => ids.has(r.user_id));
       const sent = await sendPush(rows.map((r) => r.user_id),
         { title: 'Pensez à regarder votre planning', body: `Votre planning ${weekLabel(start)} vous attend dans l'appli.`, url: '/espace' },
         originOf(req));
@@ -271,17 +331,28 @@ export const POST = guard(async (req) => {
 
     case 'employee-add': {
       const f = employeeFields(b);
+      checkPoste(c, f.poste);
       const pin = await uniquePin(org);
       const e = await one(
         `insert into users(org_id, role, name, poste, contract, mission_start, mission_end, weekly_hours, invite_token, badge_pin)
          values ($1, 'employee', $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
         [org, f.name, f.poste, f.contract, f.ms, f.me, f.weekly, newToken(), pin]);
+      if (c.owner && b.lead === true) {
+        const l = leadFields(b);
+        await q('update users set is_lead = true, lead_postes = $1 where id = $2', [l.postes, (e as any).id]);
+      }
       return ok({ id: (e as any).id });
     }
 
     case 'employee-update': {
-      const e = await employeeOf(org, b.id);
+      const e = await employeeOf(c, b.id);
+      notOtherLead(c, e);
       const f = employeeFields(b);
+      if (normPoste(f.poste) !== normPoste(e.poste)) checkPoste(c, f.poste);
+      if (c.owner && 'lead' in b) {
+        const l = leadFields(b);
+        await q('update users set is_lead = $1, lead_postes = $2 where id = $3', [l.lead, l.postes, e.id]);
+      }
       await q(
         `update users set name = $1, poste = $2, contract = $3, mission_start = $4, mission_end = $5, weekly_hours = $6 where id = $7`,
         [f.name, f.poste, f.contract, f.ms, f.me, f.weekly, e.id]);
@@ -289,15 +360,18 @@ export const POST = guard(async (req) => {
     }
 
     case 'employee-reset': {
-      const e = await employeeOf(org, b.id);
+      const e = await employeeOf(c, b.id);
+      notOtherLead(c, e);
       await q('update users set invite_token = $1, identifier = null, password_hash = null where id = $2', [newToken(), e.id]);
       await q('delete from push_subs where user_id = $1', [e.id]);
       return ok();
     }
 
     case 'employee-remove': {
-      const e = await employeeOf(org, b.id);
-      await q('update users set active = false, invite_token = null, badge_pin = null, identifier = null where id = $1', [e.id]);
+      const e = await employeeOf(c, b.id);
+      notOtherLead(c, e);
+      if (e.id === c.u.id) throw new UserError('Vous ne pouvez pas vous retirer vous-même : demandez au responsable.');
+      await q('update users set active = false, invite_token = null, badge_pin = null, identifier = null, is_lead = false where id = $1', [e.id]);
       await q('delete from shifts where user_id = $1 and day >= $2', [e.id, today()]);
       await q('delete from push_subs where user_id = $1', [e.id]);
       return ok();
@@ -305,32 +379,36 @@ export const POST = guard(async (req) => {
 
     case 'request-accept': {
       const linkTo = String(b.linkTo || 'new');
-      const res = await tx(async (c) => {
-        const r = (await c.query(
+      let newPoste = str(b.poste, 40);
+      if (!newPoste && !c.all && c.u.lead_postes.length === 1) newPoste = c.u.lead_postes[0];
+      if (linkTo === 'new') checkPoste(c, newPoste);
+      const res = await tx(async (db) => {
+        const r = (await db.query(
           `select id, name, identifier, password_hash from join_requests
             where id::text = $1 and org_id = $2 and status = 'pending' for update`, [String(b.id || ''), org])).rows[0];
         if (!r) throw new UserError('Cette demande a déjà été traitée.');
-        const taken = (await c.query('select 1 from users where identifier = $1', [r.identifier])).rows[0];
+        const taken = (await db.query('select 1 from users where identifier = $1', [r.identifier])).rows[0];
         if (taken) throw new UserError('Ce téléphone ou cet e-mail a déjà un compte dans Relève.');
         let userId: string;
         if (linkTo !== 'new') {
-          const e = (await c.query(
-            `select id from users where id::text = $1 and org_id = $2 and role = 'employee' and active and password_hash is null for update`,
+          const e = (await db.query(
+            `select id, poste from users where id::text = $1 and org_id = $2 and role = 'employee' and active and password_hash is null for update`,
             [linkTo, org])).rows[0];
           if (!e) throw new UserError('Cette fiche a déjà un accès ou n’existe plus. Choisissez « Nouvelle personne ».');
-          await c.query('update users set identifier = $1, password_hash = $2, invite_token = null where id = $3',
+          if (!sees(c, e)) throw new UserError("Cette personne ne fait pas partie de votre service.");
+          await db.query('update users set identifier = $1, password_hash = $2, invite_token = null where id = $3',
             [r.identifier, r.password_hash, e.id]);
           userId = e.id;
         } else {
           const weekly = Number(b.weeklyHours ?? 35);
           if (!(weekly >= 0 && weekly <= 60)) throw new UserError('Les heures par semaine doivent être entre 0 et 60.');
-          const u = (await c.query(
+          const u = (await db.query(
             `insert into users(org_id, role, name, poste, weekly_hours, identifier, password_hash)
              values ($1, 'employee', $2, $3, $4, $5, $6) returning id`,
-            [org, r.name, str(b.poste, 40), weekly, r.identifier, r.password_hash])).rows[0];
+            [org, r.name, newPoste, weekly, r.identifier, r.password_hash])).rows[0];
           userId = u.id;
         }
-        await c.query('delete from join_requests where id = $1', [r.id]);
+        await db.query('delete from join_requests where id = $1', [r.id]);
         return { userId, created: linkTo === 'new' };
       });
       if (res.created) await q('update users set badge_pin = $1 where id = $2', [await uniquePin(org), res.userId]);
@@ -346,6 +424,7 @@ export const POST = guard(async (req) => {
     }
 
     case 'occupancy': {
+      housekeepingOnly(c);
       if (!isDate(b.day)) throw new UserError('Jour invalide.');
       const dep = Math.round(Number(b.departs) || 0), rec = Math.round(Number(b.recouches) || 0);
       if (dep < 0 || rec < 0 || dep > 3000 || rec > 3000) throw new UserError('Nombre de chambres invalide.');
@@ -356,6 +435,7 @@ export const POST = guard(async (req) => {
     }
 
     case 'settings': {
+      ownerOnly(c);
       const name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', hk = str(b.housekeepingPoste, 40) || 'Étages', city = str(b.city, 60);
       const md = Math.round(Number(b.minDepart)), mr = Math.round(Number(b.minRecouche)), wm = Math.round(Number(b.workMinutes));
       if (!name) throw new UserError("Indiquez le nom de l'établissement.");
@@ -371,6 +451,7 @@ export const POST = guard(async (req) => {
     }
 
     case 'effectif-settings': {
+      housekeepingOnly(c);
       const hk = str(b.housekeepingPoste, 40) || 'Étages';
       const md = Math.round(Number(b.minDepart)), mr = Math.round(Number(b.minRecouche)), wm = Math.round(Number(b.workMinutes));
       if (!(md >= 5 && md <= 180 && mr >= 5 && mr <= 180)) throw new UserError('Les minutes par chambre doivent être entre 5 et 180.');
@@ -380,6 +461,7 @@ export const POST = guard(async (req) => {
     }
 
     case 'kiosk-reset': {
+      ownerOnly(c);
       await q('update orgs set kiosk_token = $1 where id = $2', [newToken(18), org]);
       return ok();
     }

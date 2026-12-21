@@ -14,7 +14,7 @@ export function DemoButton({ className = 'btn gold', label = 'Voir la démo' }: 
   );
 }
 
-export type DemoInfo = { ines: { id: string; pin: string }; fatou: { id: string; pin: string }; kiosk: string };
+export type DemoInfo = { ines: { id: string; pin: string }; fatou: { id: string; pin: string }; awa?: { id: string; pin: string }; kiosk: string };
 
 const switchTo = async (body: any) => { window.location.href = (await api('/api/demo', body)).to; };
 
@@ -27,6 +27,7 @@ export function DemoBarManager({ demo }: { demo: DemoInfo }) {
         <div className="row" style={{ gap: 8 }}>
           <button className="btn small" disabled={a.busy} onClick={() => a.run(() => switchTo({ action: 'as', userId: demo.ines.id }))}>Voir l'appli d'Inès (salariée)</button>
           <button className="btn small" disabled={a.busy} onClick={() => a.run(() => switchTo({ action: 'as', userId: demo.fatou.id }))}>Voir l'appli de Fatou (intérimaire)</button>
+          {demo.awa && <button className="btn small" disabled={a.busy} onClick={() => a.run(() => switchTo({ action: 'as', userId: demo.awa!.id }))}>Voir l'appli d'Awa (manager des étages)</button>}
           <a className="btn small gold" href={`/badgeuse/${demo.kiosk}`} target="_blank" rel="noreferrer">Ouvrir la badgeuse (code d'Inès : {demo.ines.pin})</a>
         </div>
       </div>

@@ -45,6 +45,8 @@ export async function createDemo() {
 
     // Chloé est à temps partiel (3 jours par semaine).
     await c.query('update users set weekly_hours = 21 where id = $1', [ids['Chloé Martin']]);
+    // Awa est la manager des étages (gouvernante) : elle fait le planning de son service.
+    await c.query(`update users set is_lead = true, lead_postes = '{Étages}' where id = $1`, [ids['Awa Diallo']]);
 
     // Deux semaines de planning déjà publiées (la précédente et celle en cours).
     const u: string[] = [], d: string[] = [], s: string[] = [], e: string[] = [], l: string[] = [];

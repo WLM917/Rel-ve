@@ -59,7 +59,7 @@ export const POST = guard(async (req) => {
        status = 'pending', created_at = now()`,
     [org.id, name, identifier, hashPassword(password)]);
 
-  const managers = await q<{ id: string }>("select id from users where org_id = $1 and role = 'manager' and active", [org.id]);
+  const managers = await q<{ id: string }>("select id from users where org_id = $1 and active and (role = 'manager' or is_lead)", [org.id]);
   await sendPush(managers.map((m) => m.id),
     { title: 'Nouvelle demande', body: `${name} veut rejoindre votre équipe.`, url: '/gestion#equipe' }, originOf(req)).catch(() => 0);
   return ok({ org: org.name });

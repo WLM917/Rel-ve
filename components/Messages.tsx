@@ -20,13 +20,16 @@ function Avatar({ c }: { c: any }) {
   );
 }
 
+const label = (p: any) => (p.role === 'manager' ? 'Responsable' : p.is_lead ? `Manager${p.poste ? ` · ${p.poste}` : ''}` : p.poste || '');
+
 export function Messages({ split = false, role }: { split?: boolean; role: 'manager' | 'employee' }) {
   const [convs, setConvs] = useState<any[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [pane, setPane] = useState<'list' | 'new' | 'group'>('list');
   const [editGroup, setEditGroup] = useState<any>(null);
+  const [boss, setBoss] = useState(role === 'manager');
   const a = useAction();
-  const load = useCallback(async () => { const r = await api('/api/messages?view=list'); setConvs(r.convs); return r.convs; }, []);
+  const load = useCallback(async () => { const r = await api('/api/messages?view=list'); setConvs(r.convs); setBoss(!!r.boss); return r.convs; }, []);
   useEffect(() => {
     load().then((list) => { if (split && list?.length) setOpen((o) => o || list[0].id); }).catch((e) => a.setErr(e.message));
     const t = setInterval(() => load().catch(() => {}), 12000);
@@ -42,7 +45,7 @@ export function Messages({ split = false, role }: { split?: boolean; role: 'mana
         <h1>Messages</h1>
         <div className="row" style={{ gap: 8 }}>
           <button className="btn small" onClick={() => setPane('new')}>Message privé</button>
-          {role === 'manager' && <button className="btn small gold" onClick={() => { setEditGroup(null); setPane('group'); }}>Nouveau groupe</button>}
+          {boss && <button className="btn small gold" onClick={() => { setEditGroup(null); setPane('group'); }}>Nouveau groupe</button>}
         </div>
       </div>
       {!convs ? <p className="mute">{a.err || 'Chargement…'}</p> : (
@@ -169,7 +172,7 @@ function Conv({ id, full = false, onBack, onChanged, onEditGroup, onDeleted }: {
           : d.messages.map((m: any, i: number) => {
             const prev = d.messages[i - 1];
             const showName = !m.mine && d.conv.kind === 'group' && (!prev || prev.user_id !== m.user_id);
-            const canDel = !m.deleted && (m.mine || d.role === 'manager');
+            const canDel = !m.deleted && (m.mine || d.boss);
             const r = d.reads[m.id];
             return (
               <div key={m.id} style={{ display: 'flex', flexDirection: 'column', alignItems: m.mine ? 'flex-end' : 'flex-start' }}>
@@ -278,7 +281,7 @@ function NewChat({ onCancel, onOpen }: { onCancel: () => void; onOpen: (id: stri
           {shown.map((p) => (
             <button key={p.id} type="button" disabled={a.busy} onClick={() => a.run(async () => onOpen((await api('/api/messages', { action: 'direct', userId: p.id })).id))}
               style={{ display: 'flex', justifyContent: 'space-between', width: '100%', border: 0, background: 'transparent', color: 'inherit', padding: '12px 10px', borderRadius: 12, textAlign: 'left' }}>
-              <b>{p.name}</b><span className="mute small">{p.role === 'manager' ? 'Responsable' : p.poste || ''}</span>
+              <b>{p.name}</b><span className="mute small">{label(p)}</span>
             </button>
           ))}
         </div>
@@ -318,7 +321,7 @@ function GroupForm({ group, onCancel, onSaved }: { group: any; onCancel: () => v
         {!people ? <p className="mute">Chargement…</p> : people.map((p) => (
           <label key={p.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 10px', cursor: 'pointer' }}>
             <input type="checkbox" checked={chosen.includes(p.id)} onChange={() => toggle(p.id)} style={{ width: 20, height: 20, accentColor: '#d8b25c' }} />
-            <span style={{ flex: 1 }}><b>{p.name}</b> <span className="mute small">{p.role === 'manager' ? 'Responsable' : p.poste || ''}</span></span>
+            <span style={{ flex: 1 }}><b>{p.name}</b> <span className="mute small">{label(p)}</span></span>
           </label>
         ))}
       </div>

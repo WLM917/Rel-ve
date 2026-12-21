@@ -22,6 +22,6 @@ export default async function Page() {
     <Espace me={{
       name: u.name, poste: u.poste, org: u.org_name, pin: u.badge_pin, contract: u.contract,
       missionStart: u.mission_start, missionEnd: u.mission_end,
-    }} demo={u.is_demo} />
+    }} demo={u.is_demo} lead={u.is_lead ? ((u.lead_postes || []).join(', ') || 'tous les services') : null} />
   );
 }

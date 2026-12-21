@@ -1,4 +1,4 @@
-import { currentUser, type User } from '@/lib/auth';
+import { currentUser, isBoss, type User } from '@/lib/auth';
 import { one, q, tx } from '@/lib/db';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
 import { convFor, listFor, memberIds } from '@/lib/messages';
@@ -36,7 +36,7 @@ export const GET = guard(async (req) => {
   const p = new URL(req.url).searchParams;
   const view = p.get('view');
 
-  if (view === 'list') return ok({ convs: await listFor(u), me: u.id, role: u.role });
+  if (view === 'list') return ok({ convs: await listFor(u), me: u.id, role: u.role, boss: isBoss(u) });
 
   if (view === 'unread') {
     const convs = await listFor(u);
@@ -45,7 +45,7 @@ export const GET = guard(async (req) => {
 
   if (view === 'people') {
     const people = await q(
-      `select id, name, poste, role from users
+      `select id, name, poste, role, is_lead from users
         where org_id = $1 and active and id <> $2 and not (contract = 'interim' and mission_end < current_date)
         order by role desc, name`, [u.org_id, u.id]);
     return ok({ people });
@@ -69,7 +69,7 @@ export const GET = guard(async (req) => {
       title = other?.name || 'Message privé';
     }
     let reads: Record<string, { seen: number; total: number }> = {};
-    if (conv.kind === 'group' && u.role === 'manager') {
+    if (conv.kind === 'group' && isBoss(u)) {
       const rr = await q<{ user_id: string; last_read: string }>('select user_id, last_read from conv_reads where conv_id = $1', [conv.id]);
       const ids = new Set(members.map((m) => m.id));
       for (const m of rows) {
@@ -84,10 +84,10 @@ export const GET = guard(async (req) => {
       memberList = await q('select u.id, u.name from conv_members m join users u on u.id = m.user_id where m.conv_id = $1 and u.active order by u.name', [conv.id]);
     return ok({
       conv: { ...conv, title, size: members.length, members: memberList },
-      canWrite: !conv.announce || u.role === 'manager',
-      canManage: u.role === 'manager' && conv.kind === 'group' && !conv.all_members,
+      canWrite: !conv.announce || isBoss(u),
+      canManage: isBoss(u) && conv.kind === 'group' && !conv.all_members,
       messages: rows.map((m) => ({ ...m, body: m.deleted ? '' : m.body, file_id: m.deleted ? null : m.file_id, mine: m.user_id === u.id })),
-      reads, me: u.id, role: u.role,
+      reads, me: u.id, role: u.role, boss: isBoss(u),
     });
   }
 
@@ -101,7 +101,7 @@ export const POST = guard(async (req) => {
   switch (b.action) {
     case 'send': {
       const conv = await convFor(u, b.convId);
-      if (conv.announce && u.role !== 'manager') throw new UserError('Seuls les responsables écrivent dans les annonces.');
+      if (conv.announce && !isBoss(u)) throw new UserError('Seuls les responsables et managers écrivent dans les annonces.');
       const body = String(b.body ?? '').trim().slice(0, 2000);
       const img = b.image ? decodeImage(b.image) : null;
       if (!body && !img) throw new UserError('Message vide.');
@@ -133,7 +133,7 @@ export const POST = guard(async (req) => {
       const m = await one<any>('select id, user_id, file_id, conv_id from messages where id::text = $1 and org_id = $2', [String(b.id || ''), u.org_id]);
       if (!m) throw new UserError('Message introuvable.');
       await convFor(u, m.conv_id);
-      if (m.user_id !== u.id && u.role !== 'manager') throw new UserError('Vous ne pouvez supprimer que vos messages.');
+      if (m.user_id !== u.id && !isBoss(u)) throw new UserError('Vous ne pouvez supprimer que vos messages.');
       await q("update messages set deleted = true, body = '', file_id = null where id = $1", [m.id]);
       if (m.file_id) await q('delete from message_files where id = $1', [m.file_id]);
       return ok();
@@ -158,7 +158,7 @@ export const POST = guard(async (req) => {
     }
 
     case 'group-save': {
-      if (u.role !== 'manager') throw new UserError('Seuls les responsables créent des groupes.');
+      if (!isBoss(u)) throw new UserError('Seuls les responsables et managers créent des groupes.');
       const name = str(b.name, 40);
       if (!name) throw new UserError('Donnez un nom au groupe.');
       const ids = await sameOrgPeople(u, b.memberIds);
@@ -180,7 +180,7 @@ export const POST = guard(async (req) => {
     }
 
     case 'group-delete': {
-      if (u.role !== 'manager') throw new UserError('Seuls les responsables suppriment des groupes.');
+      if (!isBoss(u)) throw new UserError('Seuls les responsables et managers suppriment des groupes.');
       const r = await q("delete from convs where id::text = $1 and org_id = $2 and kind = 'group' and not all_members returning id", [String(b.id || ''), u.org_id]);
       if (!r.length) throw new UserError('Groupe introuvable.');
       return ok();

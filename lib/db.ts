@@ -39,6 +39,8 @@ create table if not exists users (
   active boolean not null default true,
   created_at timestamptz not null default now()
 );
+alter table users add column if not exists is_lead boolean not null default false;
+alter table users add column if not exists lead_postes text[] not null default '{}';
 create unique index if not exists users_org_pin on users(org_id, badge_pin) where badge_pin is not null and active;
 create table if not exists shifts (
   id uuid primary key default gen_random_uuid(),
