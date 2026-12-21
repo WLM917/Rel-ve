@@ -65,6 +65,30 @@ export function fmtTime(ts: string | Date) {
 
 export const range = (s: string, e: string) => `${s} – ${e}`;
 
+export type WeekState = 'past' | 'current' | 'future';
+export function weekState(start: string, now = today()): WeekState {
+  if (addDays(start, 6) < now) return 'past';
+  if (start > now) return 'future';
+  return 'current';
+}
+
+/** Minutes du contrat pour la semaine (au prorata des jours de mission pour un intérimaire). */
+export function contractMinutes(weeklyHours: number, start: string, missionStart?: string | null, missionEnd?: string | null) {
+  if (!missionStart || !missionEnd) return Math.round(weeklyHours * 60);
+  const days = weekDays(start).filter((d) => d >= missionStart && d <= missionEnd).length;
+  return Math.round((weeklyHours * 60 * days) / 7);
+}
+
+/** Heures en plus (vert) ou en moins (rouge) par rapport au contrat. */
+export function balance(workedMin: number, contractMin: number, state: WeekState) {
+  if (state === 'future') return { tone: 'none', text: '—' };
+  const d = Math.round(workedMin - contractMin);
+  if (state === 'current' && d < 0) return { tone: 'todo', text: `encore ${fmtMin(-d)}` };
+  if (Math.abs(d) < 1) return { tone: 'zero', text: '0 h' };
+  return d > 0 ? { tone: 'plus', text: `+ ${fmtMin(d)}` } : { tone: 'minus', text: `− ${fmtMin(-d)}` };
+}
+export const TONE: Record<string, string> = { plus: 'var(--plus)', minus: 'var(--minus)', zero: 'var(--soft)', todo: 'var(--mute)', none: 'var(--mute)' };
+
 export function normIdentifier(raw: string) {
   const s = String(raw || '').trim().toLowerCase();
   if (/^[+\d][\d\s.\-()]{5,}$/.test(s)) {

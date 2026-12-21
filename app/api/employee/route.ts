@@ -3,7 +3,7 @@ import { q } from '@/lib/db';
 import { sessionsFor } from '@/lib/hours';
 import { AuthError, fail, guard, ok, readBody, UserError } from '@/lib/http';
 import { vapidPublicKey } from '@/lib/push';
-import { addDays, isDate, mondayOf, today, weekDays, weekLabel } from '@/lib/util';
+import { addDays, contractMinutes, isDate, mondayOf, today, weekDays, weekLabel, weekState } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,7 +42,12 @@ export const GET = guard(async (req) => {
 
   if (view === 'hours') {
     const sessions = (await sessionsFor(u.org_id, [u.id], start)).get(u.id) || [];
-    return ok({ start, label: weekLabel(start), sessions, total: sessions.reduce((a, s) => a + s.workMin, 0) });
+    const interim = u.contract === 'interim';
+    return ok({
+      start, label: weekLabel(start), sessions, total: sessions.reduce((a, s) => a + s.workMin, 0),
+      state: weekState(start), weeklyHours: Number(u.weekly_hours),
+      contractMin: contractMinutes(Number(u.weekly_hours), start, interim ? u.mission_start : null, interim ? u.mission_end : null),
+    });
   }
 
   if (view === 'push-key') return ok({ key: await vapidPublicKey() });

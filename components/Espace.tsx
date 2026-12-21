@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { addDays, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today } from '@/lib/util';
+import { balance, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today, TONE } from '@/lib/util';
 import { api, Bell, logout, useAction, WeekNav } from './ui';
 import { DemoBarEmployee } from './Demo';
 
@@ -152,6 +152,7 @@ function HeuresEmp({ start, setStart }: any) {
       {!d ? <p className="mute">{a.err || 'Chargement…'}</p> : (
         <>
           <div className="card goldcard"><div className="big">{fmtMin(d.total)}</div><div style={{ fontWeight: 500, marginTop: 4 }}>badgées {d.label}</div></div>
+          <Bilan d={d} />
           <div>
             {d.sessions.length === 0 && <div className="mute">Aucun pointage cette semaine.</div>}
             {d.sessions.map((s: any, i: number) => (
@@ -168,6 +169,27 @@ function HeuresEmp({ start, setStart }: any) {
         </>
       )}
     </>
+  );
+}
+
+function Bilan({ d }: { d: any }) {
+  const b = balance(d.total, d.contractMin, d.state);
+  if (b.tone === 'none') return null;
+  const big = b.tone === 'plus' || b.tone === 'minus' || b.tone === 'zero';
+  const msg = {
+    plus: 'Heures sup : vous avez fait plus que votre contrat.',
+    minus: 'Heures en moins par rapport à votre contrat.',
+    zero: 'Pile les heures de votre contrat.',
+    todo: 'Il vous reste ces heures à faire cette semaine.',
+  }[b.tone];
+  return (
+    <div className="card row between" style={{ alignItems: 'center' }}>
+      <div>
+        <div className="mute small">Contrat : {fmtMin(d.contractMin)} cette semaine</div>
+        <div className="soft small" style={{ marginTop: 2 }}>{msg}</div>
+      </div>
+      <div style={{ font: `400 ${big ? 34 : 22}px var(--title)`, color: TONE[b.tone], whiteSpace: 'nowrap' }}>{b.text}</div>
+    </div>
   );
 }
 

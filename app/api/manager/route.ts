@@ -4,7 +4,7 @@ import { sessionsFor } from '@/lib/hours';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
 import { sendPush } from '@/lib/push';
 import {
-  addDays, isDate, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, type Preset,
+  addDays, contractMinutes, isDate, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
 } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
@@ -102,7 +102,7 @@ async function hoursView(orgId: string, start: string) {
   const t = today();
   const sessions = await sessionsFor(orgId, null, start);
   return {
-    start, label: weekLabel(start),
+    start, label: weekLabel(start), state: weekState(start),
     rows: employees.map((e: any) => {
       const mine = shifts.filter((s) => s.user_id === e.id);
       const plannedMin = mine.reduce((a, s) => a + shiftMinutes(s.d_start, s.d_end), 0);
@@ -110,6 +110,7 @@ async function hoursView(orgId: string, start: string) {
       const list = sessions.get(e.id) || [];
       return {
         id: e.id, name: e.name, poste: e.poste, contract: e.contract, weekly_hours: Number(e.weekly_hours),
+        contractMin: contractMinutes(Number(e.weekly_hours), start, e.contract === 'interim' ? e.mission_start : null, e.contract === 'interim' ? e.mission_end : null),
         plannedMin, plannedToDate, workedMin: list.reduce((a, s) => a + s.workMin, 0),
         missing: list.filter((s) => s.missingEnd).length, ongoing: list.some((s) => s.ongoing),
       };

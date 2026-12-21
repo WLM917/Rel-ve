@@ -2,7 +2,7 @@
   color-scheme: dark;
   --bg: #0d0c0a; --panel: #17140e; --panel2: #1f1a12; --line: #332c1e; --line2: #4a3d22;
   --ink: #f5eedf; --soft: #d9cfb9; --mute: #b9ae97;
-  --gold: #d8b25c; --gold2: #f0d898; --goldbg: #e6c67c; --dark: #17130a; --warn: #ffb08a; --ok: #a8d8a0;
+  --gold: #d8b25c; --plus: #7fdc8f; --minus: #ff6f61; --gold2: #f0d898; --goldbg: #e6c67c; --dark: #17130a; --warn: #ffb08a; --ok: #a8d8a0;
   --title: 'Marcellus', Georgia, serif;
   --body: 'Figtree', system-ui, -apple-system, 'Segoe UI', sans-serif;
 }

@@ -38,10 +38,15 @@ export async function createDemo() {
         [org, name, poste, contract, interim ? prev : null, interim ? addDays(mon, 20) : null, pin, newToken()])).rows[0].id;
     }
 
+    // Chloé est à temps partiel (3 jours par semaine).
+    await c.query('update users set weekly_hours = 21 where id = $1', [ids['Chloé Martin']]);
+
     // Deux semaines de planning déjà publiées (la précédente et celle en cours).
     const u: string[] = [], d: string[] = [], s: string[] = [], e: string[] = [], l: string[] = [];
+    const LAST_WEEK: Record<string, string> = { 'Inès Morel': 'MMMSSRS', 'Awa Diallo': 'RMRMMMR' };
     for (const week of [prev, mon]) {
-      for (const [name, , , pat] of TEAM) {
+      for (const [name, , , normal] of TEAM) {
+        const pat = week === prev && LAST_WEEK[name] ? LAST_WEEK[name] : normal;
         [...pat].forEach((ch, i) => {
           if (ch === 'R') return;
           const [label, start, end] = T[ch];
