@@ -86,6 +86,48 @@ create table if not exists push_subs (
   auth text not null,
   created_at timestamptz not null default now()
 );
+create table if not exists convs (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  kind text not null check (kind in ('group','direct')),
+  name text not null default '',
+  announce boolean not null default false,
+  all_members boolean not null default false,
+  created_by uuid references users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  last_at timestamptz not null default now()
+);
+create index if not exists convs_org on convs(org_id, last_at desc);
+create table if not exists conv_members (
+  conv_id uuid not null references convs(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  primary key (conv_id, user_id)
+);
+create index if not exists conv_members_user on conv_members(user_id);
+create table if not exists conv_reads (
+  conv_id uuid not null references convs(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  last_read timestamptz not null default now(),
+  primary key (conv_id, user_id)
+);
+create table if not exists message_files (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  mime text not null,
+  data bytea not null,
+  created_at timestamptz not null default now()
+);
+create table if not exists messages (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  conv_id uuid not null references convs(id) on delete cascade,
+  user_id uuid references users(id) on delete set null,
+  body text not null default '',
+  file_id uuid references message_files(id) on delete set null,
+  deleted boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index if not exists messages_conv_at on messages(conv_id, created_at desc);
 create table if not exists kiosk_fails (token text not null, at timestamptz not null default now());
 create index if not exists kiosk_fails_token on kiosk_fails(token, at);
 commit;

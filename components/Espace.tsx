@@ -3,11 +3,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { balance, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today, TONE } from '@/lib/util';
 import { api, Bell, logout, useAction, WeekNav } from './ui';
 import { DemoBarEmployee } from './Demo';
+import { Messages, useUnread } from './Messages';
 
 type Me = { name: string; poste: string; org: string; pin: string | null; contract: string; missionStart: string | null; missionEnd: string | null };
 const TABS = [
   ['accueil', 'Accueil', 'M4 17a8 8 0 0 1 16 0M3 20h18M12 9V6M10 5h4'],
   ['planning', 'Planning', 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4'],
+  ['messages', 'Messages', 'M4 5h16v11H9l-5 4z'],
   ['heures', 'Heures', 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M12 7v5l3 2'],
   ['profil', 'Profil', 'M12 12a4 4 0 1 0 0-8a4 4 0 0 0 0 8M4 21a8 8 0 0 1 16 0'],
 ] as const;
@@ -15,7 +17,14 @@ const TABS = [
 export function Espace({ me, demo }: { me: Me; demo?: boolean }) {
   const [tab, setTab] = useState<string>('accueil');
   const [start, setStart] = useState(mondayOf(today()));
+  const unread = useUnread();
   useEffect(() => { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {}); }, []);
+  useEffect(() => {
+    const read = () => { const h = window.location.hash.slice(1); if (TABS.some(([k]) => k === h)) setTab(h); };
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
+  }, []);
   const go = (t: string) => { setTab(t); window.scrollTo(0, 0); };
   return (
     <div className="phone">
@@ -27,6 +36,7 @@ export function Espace({ me, demo }: { me: Me; demo?: boolean }) {
       <main>
         {tab === 'accueil' && <Accueil me={me} goPlanning={() => go('planning')} goProfil={() => go('profil')} />}
         {tab === 'planning' && <PlanningEmp me={me} start={start} setStart={setStart} />}
+        {tab === 'messages' && <Messages role="employee" />}
         {tab === 'heures' && <HeuresEmp start={start} setStart={setStart} />}
         {tab === 'profil' && <Profil me={me} />}
       </main>
@@ -35,6 +45,7 @@ export function Espace({ me, demo }: { me: Me; demo?: boolean }) {
           {TABS.map(([k, l, d]) => (
             <button key={k} type="button" aria-pressed={tab === k} onClick={() => go(k)}>
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>{l}
+              {k === 'messages' && unread > 0 && tab !== 'messages' && <span className="badge" aria-label={`${unread} non lus`}>{unread}</span>}
             </button>
           ))}
         </div>

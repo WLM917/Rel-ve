@@ -21,6 +21,7 @@ const FEATURES = [
   ['Le planning dans la poche', "Chaque employé voit ses horaires de la semaine sur son téléphone, sans rien installer depuis un store."],
   ['Prévenu à chaque changement', "Une notification part dès que vous publiez une modification, et l'employé confirme qu'il l'a vue."],
   ['Une badgeuse sur tablette', "Début de service, pause, fin de service : chacun tape son code, les heures se comptent toutes seules."],
+  ['Une messagerie d’équipe', "Annonces du responsable avec « vu par », groupes par service, messages privés et photos, sans passer par WhatsApp."],
   ['Effectif et intérimaires', "Entrez les départs et recouches, l'appli dit combien de personnes il manque et prépare le message pour l'agence."],
 ];
 

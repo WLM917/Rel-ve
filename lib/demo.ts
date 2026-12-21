@@ -1,5 +1,6 @@
 import { newToken } from './auth';
 import { tx } from './db';
+import { ensureDefaults } from './messages';
 import { UserError } from './http';
 import { addDays, DEFAULT_PRESETS, mondayOf, shortDay, today, weekLabel } from './util';
 
@@ -90,6 +91,36 @@ export async function createDemo() {
         ('start', s.t0), ('pause_start', s.t0 + interval '3 hours'), ('pause_end', s.t0 + interval '3 hours 30 minutes'), ('end', s.t3)
       ) as k(kind, at)
       where k.at < now() and s.t0 > now() - interval '9 days'`, [org]);
+
+    // Messagerie : quelques discussions déjà commencées.
+    await c.query("update users set created_at = now() - interval '30 days' where org_id = $1", [org]);
+    await ensureDefaults(org, c);
+    const conv = async (name: string) => (await c.query('select id from convs where org_id = $1 and name = $2', [org, name])).rows[0].id as string;
+    const annonces = await conv('Annonces'), equipe = await conv("Toute l'équipe");
+    const etages = (await c.query("insert into convs(org_id, kind, name, created_by) values ($1, 'group', 'Étages', $2) returning id", [org, manager])).rows[0].id;
+    await c.query('insert into conv_members(conv_id, user_id) select $1, unnest($2::uuid[])', [etages, [manager, ids['Awa Diallo'], ids['Léa Fontaine'], ids['Fatou Camara']]]);
+    const direct = (await c.query("insert into convs(org_id, kind, created_by) values ($1, 'direct', $2) returning id", [org, manager])).rows[0].id;
+    await c.query('insert into conv_members(conv_id, user_id) values ($1, $2), ($1, $3)', [direct, manager, ids['Fatou Camara']]);
+    const say = (convId: string, who: string, body: string, ago: string) => c.query(
+      `insert into messages(org_id, conv_id, user_id, body, created_at) values ($1, $2, $3, $4, now() - $5::interval)`, [org, convId, who, body, ago]);
+    const read = (convId: string, who: string, ago: string) => c.query(
+      `insert into conv_reads(conv_id, user_id, last_read) values ($1, $2, now() - $3::interval)
+       on conflict (conv_id, user_id) do update set last_read = excluded.last_read`, [convId, who, ago]);
+    await say(direct, manager, 'Bienvenue Fatou ! Ton code pour la badgeuse est le 7350.', '26 hours');
+    await say(direct, ids['Fatou Camara'], 'Merci, à demain 7 h !', '25 hours 50 minutes');
+    await say(annonces, manager, "Bonjour à tous ! Réunion d'équipe jeudi à 15 h en salle du petit-déjeuner. 20 minutes maximum, merci d'être là.", '3 hours');
+    await say(equipe, ids['Inès Morel'], "Quelqu'un peut me remplacer samedi soir ? J'ai un empêchement.", '2 hours');
+    await say(equipe, ids['Thomas Girard'], 'Moi je peux, je suis déjà là jusqu’à 22 h.', '1 hour 50 minutes');
+    await say(equipe, ids['Inès Morel'], 'Merci Thomas, je préviens Karim !', '1 hour 45 minutes');
+    await say(etages, ids['Awa Diallo'], 'Les chambres 204 et 207 partent tard, on les fait en dernier.', '40 minutes');
+    await say(etages, ids['Fatou Camara'], 'D’accord, je commence par le 3e étage.', '35 minutes');
+    for (const [convId, ago] of [[direct, '25 hours'], [annonces, '3 hours'], [equipe, '1 hour 55 minutes'], [etages, '2 hours']]) await read(convId, manager, ago);
+    for (const n of ['Hugo Perrin', 'Chloé Martin', 'Awa Diallo', 'Thomas Girard']) await read(annonces, ids[n], '1 hour');
+    for (const n of ['Inès Morel', 'Thomas Girard']) await read(equipe, ids[n], '1 hour 40 minutes');
+    await read(etages, ids['Awa Diallo'], '30 minutes'); await read(etages, ids['Fatou Camara'], '30 minutes');
+    await read(direct, ids['Fatou Camara'], '25 hours');
+    await c.query(
+      'update convs set last_at = coalesce((select max(m.created_at) from messages m where m.conv_id = convs.id), convs.last_at) where org_id = $1', [org]);
 
     return { manager };
   });
