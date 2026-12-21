@@ -109,3 +109,8 @@ export const DEFAULT_PRESETS: Preset[] = [
 export const KIND_LABEL: Record<string, string> = {
   start: 'Début de service', pause_start: 'Début de pause', pause_end: 'Fin de pause', end: 'Fin de service',
 };
+
+// Texte de recherche : minuscules, sans accents (« Hôtel Évry » -> « hotel evry »).
+export const foldText = (s: string) =>
+  String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/œ/g, 'oe').replace(/æ/g, 'ae');
+export const orgSearchKey = (name: string, city: string, kind: string) => foldText(`${name} ${city} ${kind}`);

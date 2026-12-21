@@ -23,7 +23,7 @@ export function DemoBarManager({ demo }: { demo: DemoInfo }) {
   return (
     <div style={{ background: '#2a2418', borderBottom: '1px solid var(--line2)' }}>
       <div className="wrap row between" style={{ paddingTop: 10, paddingBottom: 10 }}>
-        <span className="soft small"><b className="gold">Démo</b> · hôtel inventé, effacé au bout de 24 h. Testez tout librement.</span>
+        <span className="soft small"><b className="gold">Démo</b> · hôtel inventé, effacé au bout de 24 h. Ici vous pouvez passer d'un rôle à l'autre pour tester ; dans la vraie appli, chacun reste dans son espace.</span>
         <div className="row" style={{ gap: 8 }}>
           <button className="btn small" disabled={a.busy} onClick={() => a.run(() => switchTo({ action: 'as', userId: demo.ines.id }))}>Voir l'appli d'Inès (salariée)</button>
           <button className="btn small" disabled={a.busy} onClick={() => a.run(() => switchTo({ action: 'as', userId: demo.fatou.id }))}>Voir l'appli de Fatou (intérimaire)</button>
@@ -39,7 +39,7 @@ export function DemoBarEmployee({ name }: { name: string }) {
   const a = useAction();
   return (
     <div className="row between" style={{ background: '#2a2418', borderRadius: 16, padding: '10px 14px', margin: '0 18px' }}>
-      <span className="soft small"><b className="gold">Démo</b> · vous voyez l'appli de {name}</span>
+      <span className="soft small"><b className="gold">Démo</b> · vous voyez l'appli de {name}. Ce bouton de retour n'existe que dans la démo : un vrai employé ne peut jamais ouvrir l'espace responsable.</span>
       <button className="btn small" disabled={a.busy} onClick={() => a.run(() => switchTo({ action: 'manager' }))}>Revenir côté responsable</button>
     </div>
   );

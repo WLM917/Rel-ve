@@ -4,7 +4,7 @@ import { sessionsFor } from '@/lib/hours';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
 import { sendPush } from '@/lib/push';
 import {
-  addDays, contractMinutes, isDate, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
+  addDays, contractMinutes, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
 } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
@@ -58,6 +58,19 @@ async function weekView(orgId: string, start: string) {
     seen: { total: seenRows.length, count: seenRows.filter((r) => r.seen).length, unseen: seenRows.filter((r) => !r.seen).map((r) => r.name) },
     presets: org?.presets || [],
   };
+}
+
+function requests(orgId: string) {
+  return q(
+    `select id, name, identifier, status, created_at from join_requests
+      where org_id = $1 and status = 'pending' order by created_at`, [orgId]);
+}
+
+async function peopleCount(orgId: string) {
+  const r = await one<{ n: number }>(
+    `select count(*)::int as n from users where org_id = $1 and role = 'employee' and active
+        and not (contract = 'interim' and mission_end < $2)`, [orgId, today()]);
+  return r?.n || 0;
 }
 
 function team(orgId: string) {
@@ -124,11 +137,15 @@ export const GET = guard(async (req) => {
   const start = startOf(p.get('start'));
   switch (p.get('view')) {
     case 'week': return ok(await weekView(m.org_id, start));
-    case 'team': return ok({ team: await team(m.org_id) });
+    case 'team': return ok({ team: await team(m.org_id), requests: await requests(m.org_id) });
+    case 'pending': return ok({ pending: (await requests(m.org_id)).length });
     case 'effectif': return ok(await effectifView(m.org_id, start));
     case 'hours': return ok(await hoursView(m.org_id, start));
     case 'settings':
-      return ok({ org: await one('select name, kind, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets from orgs where id = $1', [m.org_id]) });
+      return ok({
+        org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo from orgs where id = $1', [m.org_id]),
+        people: await peopleCount(m.org_id),
+      });
     default: return fail('Vue inconnue.');
   }
 });
@@ -286,6 +303,48 @@ export const POST = guard(async (req) => {
       return ok();
     }
 
+    case 'request-accept': {
+      const linkTo = String(b.linkTo || 'new');
+      const res = await tx(async (c) => {
+        const r = (await c.query(
+          `select id, name, identifier, password_hash from join_requests
+            where id::text = $1 and org_id = $2 and status = 'pending' for update`, [String(b.id || ''), org])).rows[0];
+        if (!r) throw new UserError('Cette demande a déjà été traitée.');
+        const taken = (await c.query('select 1 from users where identifier = $1', [r.identifier])).rows[0];
+        if (taken) throw new UserError('Ce téléphone ou cet e-mail a déjà un compte dans Relève.');
+        let userId: string;
+        if (linkTo !== 'new') {
+          const e = (await c.query(
+            `select id from users where id::text = $1 and org_id = $2 and role = 'employee' and active and password_hash is null for update`,
+            [linkTo, org])).rows[0];
+          if (!e) throw new UserError('Cette fiche a déjà un accès ou n’existe plus. Choisissez « Nouvelle personne ».');
+          await c.query('update users set identifier = $1, password_hash = $2, invite_token = null where id = $3',
+            [r.identifier, r.password_hash, e.id]);
+          userId = e.id;
+        } else {
+          const weekly = Number(b.weeklyHours ?? 35);
+          if (!(weekly >= 0 && weekly <= 60)) throw new UserError('Les heures par semaine doivent être entre 0 et 60.');
+          const u = (await c.query(
+            `insert into users(org_id, role, name, poste, weekly_hours, identifier, password_hash)
+             values ($1, 'employee', $2, $3, $4, $5, $6) returning id`,
+            [org, r.name, str(b.poste, 40), weekly, r.identifier, r.password_hash])).rows[0];
+          userId = u.id;
+        }
+        await c.query('delete from join_requests where id = $1', [r.id]);
+        return { userId, created: linkTo === 'new' };
+      });
+      if (res.created) await q('update users set badge_pin = $1 where id = $2', [await uniquePin(org), res.userId]);
+      return ok({ id: res.userId });
+    }
+
+    case 'request-refuse': {
+      const r = await one<{ id: string }>(
+        `update join_requests set status = 'refused' where id::text = $1 and org_id = $2 and status = 'pending' returning id`,
+        [String(b.id || ''), org]);
+      if (!r) throw new UserError('Cette demande a déjà été traitée.');
+      return ok();
+    }
+
     case 'occupancy': {
       if (!isDate(b.day)) throw new UserError('Jour invalide.');
       const dep = Math.round(Number(b.departs) || 0), rec = Math.round(Number(b.recouches) || 0);
@@ -297,7 +356,7 @@ export const POST = guard(async (req) => {
     }
 
     case 'settings': {
-      const name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', hk = str(b.housekeepingPoste, 40) || 'Étages';
+      const name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', hk = str(b.housekeepingPoste, 40) || 'Étages', city = str(b.city, 60);
       const md = Math.round(Number(b.minDepart)), mr = Math.round(Number(b.minRecouche)), wm = Math.round(Number(b.workMinutes));
       if (!name) throw new UserError("Indiquez le nom de l'établissement.");
       if (!(md >= 5 && md <= 180 && mr >= 5 && mr <= 180)) throw new UserError('Les minutes par chambre doivent être entre 5 et 180.');
@@ -306,8 +365,8 @@ export const POST = guard(async (req) => {
         .map((p: any) => ({ label: str(p?.label, 20), start: String(p?.start || ''), end: String(p?.end || '') }))
         .filter((p: Preset) => p.label && isTime(p.start) && isTime(p.end));
       await q(
-        `update orgs set name = $1, kind = $2, housekeeping_poste = $3, min_depart = $4, min_recouche = $5, work_minutes = $6, presets = $7
-          where id = $8`, [name, kind, hk, md, mr, wm, JSON.stringify(presets), org]);
+        `update orgs set name = $1, kind = $2, housekeeping_poste = $3, min_depart = $4, min_recouche = $5, work_minutes = $6, presets = $7, city = $8, search_key = $9
+          where id = $10`, [name, kind, hk, md, mr, wm, JSON.stringify(presets), city, orgSearchKey(name, city, kind), org]);
       return ok();
     }
 

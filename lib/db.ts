@@ -20,6 +20,8 @@ create table if not exists orgs (
   created_at timestamptz not null default now()
 );
 alter table orgs add column if not exists is_demo boolean not null default false;
+alter table orgs add column if not exists city text not null default '';
+alter table orgs add column if not exists search_key text not null default '';
 create table if not exists users (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references orgs(id) on delete cascade,
@@ -130,6 +132,19 @@ create table if not exists messages (
 create index if not exists messages_conv_at on messages(conv_id, created_at desc);
 create table if not exists kiosk_fails (token text not null, at timestamptz not null default now());
 create index if not exists kiosk_fails_token on kiosk_fails(token, at);
+create table if not exists join_requests (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  name text not null,
+  identifier text not null,
+  password_hash text not null,
+  status text not null default 'pending' check (status in ('pending','refused')),
+  created_at timestamptz not null default now()
+);
+create unique index if not exists join_requests_org_ident on join_requests(org_id, identifier);
+create index if not exists join_requests_ident on join_requests(identifier);
+create table if not exists join_hits (ip text not null, at timestamptz not null default now());
+create index if not exists join_hits_ip on join_hits(ip, at);
 commit;
 `;
 

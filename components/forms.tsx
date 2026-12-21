@@ -18,13 +18,13 @@ export function LoginForm() {
       </label>
       <div className="err" role="alert">{a.err}</div>
       <button className="btn gold block" disabled={a.busy}>{a.busy ? 'Connexion…' : 'Se connecter'}</button>
-      <p className="mute small" style={{ margin: 0 }}>Mot de passe oublié ? Demandez à votre responsable un nouveau lien d'accès.</p>
+      <p className="mute small" style={{ margin: 0 }}>Employé et mot de passe oublié ? Demandez à votre responsable un nouveau lien d'accès.</p>
     </form>
   );
 }
 
 export function SignupForm() {
-  const [f, setF] = useState({ orgName: '', kind: 'Hôtel', name: '', identifier: '', password: '' });
+  const [f, setF] = useState({ orgName: '', kind: 'Hôtel', city: '', name: '', identifier: '', password: '' });
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   const a = useAction();
   return (
@@ -32,6 +32,10 @@ export function SignupForm() {
       <label className="field" htmlFor="su-org">Nom de l'établissement
         <input id="su-org" className="input" value={f.orgName} onChange={set('orgName')} required maxLength={80} />
       </label>
+      <label className="field" htmlFor="su-city">Ville
+        <input id="su-city" className="input" autoComplete="address-level2" value={f.city} onChange={set('city')} required maxLength={60} />
+      </label>
+      <div className="mute small" style={{ marginTop: -6 }}>Vos employés chercheront votre établissement par son nom et sa ville.</div>
       <div className="field">Votre activité
         <div className="chips">
           {['Hôtel', 'Restaurant', 'Commerce', 'Autre'].map((k) => (

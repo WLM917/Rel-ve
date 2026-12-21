@@ -1,4 +1,4 @@
-import { newToken } from './auth';
+import { hashPassword, newToken } from './auth';
 import { tx } from './db';
 import { ensureDefaults } from './messages';
 import { UserError } from './http';
@@ -26,9 +26,13 @@ export async function createDemo() {
 
     const mon = mondayOf(today()), prev = addDays(mon, -7);
     const org = (await c.query(
-      `insert into orgs(name, kind, kiosk_token, presets, is_demo) values ('Hôtel Sérénade', 'Hôtel', $1, $2, true) returning id`,
+      `insert into orgs(name, kind, city, kiosk_token, presets, is_demo) values ('Hôtel Sérénade', 'Hôtel', 'Paris', $1, $2, true) returning id`,
       [newToken(18), JSON.stringify(DEFAULT_PRESETS)])).rows[0].id;
     const manager = (await c.query(`insert into users(org_id, role, name) values ($1, 'manager', 'Karim Benali') returning id`, [org])).rows[0].id;
+    // Une demande pour rejoindre l'équipe, pour voir le parcours côté responsable.
+    await c.query(
+      `insert into join_requests(org_id, name, identifier, password_hash) values ($1, 'Moussa Traoré', $2, $3)`,
+      [org, `moussa.traore.${newToken(4).toLowerCase()}@exemple.fr`, hashPassword(newToken(12))]);
 
     const ids: Record<string, string> = {};
     for (const [name, poste, contract, , pin] of TEAM) {

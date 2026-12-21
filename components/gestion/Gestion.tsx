@@ -8,15 +8,17 @@ import { Effectif } from './Effectif';
 import { Hours } from './Hours';
 import { Planning } from './Planning';
 import { Settings } from './Settings';
-import { Team } from './Team';
+import { Team, usePending } from './Team';
 
 const TABS = [['planning', 'Planning'], ['messages', 'Messages'], ['equipe', 'Équipe'], ['effectif', 'Effectif'], ['heures', 'Heures'], ['reglages', 'Réglages']] as const;
 type Tab = (typeof TABS)[number][0];
+const DOT = { marginLeft: 6, background: 'var(--minus)', color: '#fff', border: 0, minHeight: 20, padding: '0 7px' };
 
 export function Gestion({ orgName, demo }: { orgName: string; demo?: DemoInfo | null }) {
   const [tab, setTabState] = useState<Tab>('planning');
   const [start, setStart] = useState(mondayOf(today()));
   const unread = useUnread();
+  const pending = usePending();
   useEffect(() => {
     const read = () => {
       const h = window.location.hash.slice(1) as Tab;
@@ -34,7 +36,7 @@ export function Gestion({ orgName, demo }: { orgName: string; demo?: DemoInfo | 
           <div className="row" style={{ gap: '10px 24px' }}>
             <span className="brand"><Bell dark />Relève</span>
             <nav className="tabs" aria-label="Espace responsable">
-              {TABS.map(([k, l]) => <button key={k} type="button" className="tab" aria-pressed={tab === k} onClick={() => setTab(k)}>{l}{k === 'messages' && unread > 0 && tab !== 'messages' ? <span className="pill" style={{ marginLeft: 6, background: 'var(--minus)', color: '#fff', border: 0, minHeight: 20, padding: '0 7px' }}>{unread}</span> : null}</button>)}
+              {TABS.map(([k, l]) => <button key={k} type="button" className="tab" aria-pressed={tab === k} onClick={() => setTab(k)}>{l}{k === 'messages' && unread > 0 && tab !== 'messages' ? <span className="pill" style={DOT}>{unread}</span> : null}{k === 'equipe' && pending > 0 ? <span className="pill" style={DOT} aria-label={`${pending} demande(s) en attente`}>{pending}</span> : null}</button>)}
             </nav>
           </div>
           <b>{orgName}</b>

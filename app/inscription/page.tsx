@@ -10,8 +10,11 @@ export default async function Page() {
   const u = await currentUser().catch(() => null);
   if (u) redirect(u.role === 'manager' ? '/gestion' : '/espace');
   return (
-    <AuthShell title="Créer mon établissement" sub="Vous serez le responsable. Vous ajouterez ensuite votre équipe."
-      foot={<p className="mute" style={{ margin: 0 }}>Déjà inscrit ? <Link href="/connexion">Se connecter</Link></p>}>
+    <AuthShell title="Je suis responsable" sub="Inscrivez votre établissement. Vous serez le seul à gérer le planning, l'équipe et les réglages."
+      foot={<div className="stack" style={{ gap: 8 }}>
+        <p className="mute" style={{ margin: 0 }}>Déjà inscrit ? <Link href="/connexion">Se connecter</Link></p>
+        <p className="mute" style={{ margin: 0 }}>Vous êtes employé ? <Link href="/rejoindre">Rejoindre mon établissement</Link></p>
+      </div>}>
       <SignupForm />
     </AuthShell>
   );

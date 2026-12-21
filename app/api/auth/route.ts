@@ -1,7 +1,7 @@
 import { checkPassword, clearSession, hashPassword, newToken, setSession } from '@/lib/auth';
-import { one, tx } from '@/lib/db';
+import { one, q, tx } from '@/lib/db';
 import { guard, ok, readBody, str, UserError } from '@/lib/http';
-import { DEFAULT_PRESETS, normIdentifier } from '@/lib/util';
+import { DEFAULT_PRESETS, normIdentifier, orgSearchKey } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,17 +15,18 @@ export const POST = guard(async (req) => {
   const action = b.action;
 
   if (action === 'signup') {
-    const orgName = str(b.orgName, 80), name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel';
+    const orgName = str(b.orgName, 80), name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', city = str(b.city, 60);
     const identifier = normIdentifier(b.identifier);
     const password = String(b.password || '');
     if (!orgName || !name) throw new UserError("Indiquez le nom de l'établissement et votre nom.");
+    if (city.length < 2) throw new UserError("Indiquez la ville de l'établissement : vos employés le trouveront plus facilement.");
     if (!identifier.includes('@')) throw new UserError('Indiquez une adresse e-mail valide.');
     checkNewPassword(password);
     if (await one('select 1 from users where identifier=$1', [identifier])) throw new UserError('Cette adresse e-mail a déjà un compte.');
     const userId = await tx(async (c) => {
       const org = await c.query(
-        `insert into orgs(name, kind, kiosk_token, presets) values ($1, $2, $3, $4) returning id`,
-        [orgName, kind, newToken(18), JSON.stringify(DEFAULT_PRESETS)]);
+        `insert into orgs(name, kind, city, search_key, kiosk_token, presets) values ($1, $2, $3, $4, $5, $6) returning id`,
+        [orgName, kind, city, orgSearchKey(orgName, city, kind), newToken(18), JSON.stringify(DEFAULT_PRESETS)]);
       const u = await c.query(
         `insert into users(org_id, role, name, identifier, password_hash) values ($1, 'manager', $2, $3, $4) returning id`,
         [org.rows[0].id, name, identifier, hashPassword(password)]);
@@ -37,8 +38,20 @@ export const POST = guard(async (req) => {
 
   if (action === 'login') {
     const identifier = normIdentifier(b.identifier);
+    const password = String(b.password || '');
     const u = await one<any>('select id, role, password_hash from users where identifier=$1 and active', [identifier]);
-    if (!u || !checkPassword(String(b.password || ''), u.password_hash)) throw new UserError('Identifiant ou mot de passe incorrect.');
+    if (!u || !checkPassword(password, u.password_hash)) {
+      // Pas encore de compte : peut-être une demande pour rejoindre un établissement qui attend.
+      const r = !u && await one<any>(
+        `select r.status, r.password_hash, o.name as org from join_requests r join orgs o on o.id = r.org_id
+          where r.identifier = $1 order by r.created_at desc limit 1`, [identifier]);
+      if (r && checkPassword(password, r.password_hash)) {
+        throw new UserError(r.status === 'pending'
+          ? `Ta demande pour rejoindre ${r.org} est bien arrivée. Ton responsable doit l'accepter, ensuite tu pourras te connecter ici.`
+          : `${r.org} n'a pas accepté ta demande. Parles-en à ton responsable.`);
+      }
+      throw new UserError('Identifiant ou mot de passe incorrect.');
+    }
     await setSession(u.id);
     return ok({ role: u.role });
   }
@@ -61,6 +74,7 @@ export const POST = guard(async (req) => {
       throw new UserError('Cet identifiant est déjà utilisé par un autre compte.');
     await one('update users set identifier=$1, password_hash=$2, invite_token=null where id=$3 returning id',
       [identifier, hashPassword(password), u.id]);
+    await q('delete from join_requests where identifier = $1', [identifier]);
     await setSession(u.id);
     return ok({ role: 'employee' });
   }

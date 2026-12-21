@@ -6,13 +6,89 @@ import { api, CopyButton, useAction } from '../ui';
 const POSTES = ['Réception', 'Étages', 'Restaurant', 'Cuisine', 'Bar', 'Plonge', 'Maintenance'];
 const blank = { name: '', poste: '', contract: 'salarie', missionStart: today(), missionEnd: '', weeklyHours: 35 };
 
+export function usePending() {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const tick = () => api('/api/manager?view=pending').then((r) => { if (live) setN(r.pending); }).catch(() => {});
+    tick();
+    const t = setInterval(tick, 30000);
+    const again = () => tick();
+    window.addEventListener('releve:requests', again);
+    return () => { live = false; clearInterval(t); window.removeEventListener('releve:requests', again); };
+  }, []);
+  return n;
+}
+
+const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+
+function guess(req: any, free: any[]) {
+  const full = fold(req.name), first = full.split(/\s+/)[0];
+  return (free.find((p) => fold(p.name) === full) || free.find((p) => fold(p.name).split(/\s+/)[0] === first))?.id || 'new';
+}
+
+function Requests({ requests, team, reload }: { requests: any[]; team: any[]; reload: () => Promise<void> }) {
+  const free = team.filter((p) => !p.activated);
+  return (
+    <div className="card stack" style={{ border: '1px solid var(--gold)', gap: 12 }}>
+      <h3>Demandes pour rejoindre l'équipe ({requests.length})</h3>
+      <div className="soft small">Ces personnes ont cherché votre établissement dans l'appli. Acceptez seulement celles qui travaillent chez vous : une fois acceptées, elles voient leur planning et les messages de l'équipe, jamais votre espace responsable.</div>
+      {requests.map((r) => <Request key={r.id} r={r} free={free} reload={reload} />)}
+      <datalist id="postes-rq">{POSTES.map((p) => <option key={p} value={p} />)}</datalist>
+    </div>
+  );
+}
+
+function Request({ r, free, reload }: any) {
+  const [linkTo, setLinkTo] = useState<string>(() => guess(r, free));
+  const [poste, setPoste] = useState('');
+  const [hours, setHours] = useState(35);
+  const [refuse, setRefuse] = useState(false);
+  const a = useAction();
+  const done = async () => { await reload(); window.dispatchEvent(new Event('releve:requests')); };
+  const id = `rq-${r.id}`;
+  return (
+    <div className="card line stack" style={{ gap: 10 }}>
+      <div className="row between" style={{ alignItems: 'flex-start' }}>
+        <div><b>{r.name}</b><div className="mute small">{r.identifier} · demande du {new Date(r.created_at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}</div></div>
+      </div>
+      <label className="field" htmlFor={`${id}-l`}>C'est qui dans votre équipe ?
+        <select id={`${id}-l`} className="input" value={linkTo} onChange={(e) => setLinkTo(e.target.value)}>
+          {free.map((p: any) => <option key={p.id} value={p.id}>{p.name} (fiche déjà créée, {p.poste || 'sans poste'})</option>)}
+          <option value="new">Nouvelle personne : créer sa fiche</option>
+        </select>
+      </label>
+      {linkTo === 'new' && (
+        <div className="grid2">
+          <label className="field" htmlFor={`${id}-p`}>Poste<input id={`${id}-p`} className="input" list="postes-rq" value={poste} onChange={(e) => setPoste(e.target.value)} maxLength={40} placeholder="Réception, Étages…" /></label>
+          <label className="field" htmlFor={`${id}-h`}>Heures par semaine<input id={`${id}-h`} className="input" type="number" min={0} max={60} step={0.5} value={hours} onChange={(e) => setHours(Number(e.target.value))} /></label>
+        </div>
+      )}
+      {refuse ? (
+        <div className="row">
+          <span className="soft small">Refuser la demande de {r.name.split(' ')[0]} ?</span>
+          <button className="btn small danger" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'request-refuse', id: r.id }); await done(); })}>Refuser</button>
+          <button className="btn small" onClick={() => setRefuse(false)}>Annuler</button>
+        </div>
+      ) : (
+        <div className="row">
+          <button className="btn gold small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'request-accept', id: r.id, linkTo, poste, weeklyHours: hours }); await done(); })}>Accepter</button>
+          <button className="btn small" onClick={() => setRefuse(true)}>Refuser</button>
+        </div>
+      )}
+      <div className="err" role="alert">{a.err}</div>
+    </div>
+  );
+}
+
 export function Team() {
   const [list, setList] = useState<any[] | null>(null);
+  const [reqs, setReqs] = useState<any[]>([]);
   const [adding, setAdding] = useState(false);
   const [fresh, setFresh] = useState('');
   const [origin, setOrigin] = useState('');
   const a = useAction();
-  const load = useCallback(async () => setList((await api('/api/manager?view=team')).team), []);
+  const load = useCallback(async () => { const r = await api('/api/manager?view=team'); setList(r.team); setReqs(r.requests || []); }, []);
   useEffect(() => { setOrigin(window.location.origin); load().catch((e) => a.setErr(e.message)); }, [load]);
 
   if (!list) return <p className="mute">{a.err || 'Chargement…'}</p>;
@@ -22,7 +98,8 @@ export function Team() {
         <h1>Mon équipe</h1>
         {!adding && <button className="btn gold" onClick={() => setAdding(true)}>Ajouter une personne</button>}
       </div>
-      <div className="soft">Chaque personne reçoit un lien pour créer son accès, et un code à 4 chiffres pour la badgeuse. Envoyez-lui le lien par SMS ou WhatsApp.</div>
+      {reqs.length > 0 && <Requests requests={reqs} team={list} reload={load} />}
+      <div className="soft">Deux façons de faire entrer quelqu'un : il télécharge l'appli, choisit « Je suis employé » et cherche votre établissement (sa demande arrive ici), ou vous l'ajoutez vous-même et lui envoyez son lien par SMS ou WhatsApp. Chacun a aussi un code à 4 chiffres pour la badgeuse.</div>
       {adding && (
         <PersonForm initial={blank} title="Nouvelle personne" onCancel={() => setAdding(false)}
           onSave={async (f: any) => { const r = await api('/api/manager', { action: 'employee-add', ...f }); setAdding(false); setFresh(r.id); await load(); }} />

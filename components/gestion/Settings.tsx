@@ -1,20 +1,61 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import { INCLUDED, planFor, PLANS, rangeLabel, TRIAL_DAYS } from '@/lib/plans';
 import { api, CopyButton, logout, useAction } from '../ui';
 
 export function Settings() {
   const [org, setOrg] = useState<any>(null);
   const [origin, setOrigin] = useState('');
   const a = useAction();
-  const load = useCallback(async () => setOrg((await api('/api/manager?view=settings')).org), []);
+  const [people, setPeople] = useState(0);
+  const load = useCallback(async () => { const r = await api('/api/manager?view=settings'); setOrg(r.org); setPeople(r.people); }, []);
   useEffect(() => { setOrigin(window.location.origin); load().catch((e) => a.setErr(e.message)); }, [load]);
   if (!org) return <p className="mute">{a.err || 'Chargement…'}</p>;
-  return <SettingsForm key={org.kiosk_token + org.name} org={org} origin={origin} reload={load} />;
+  return (
+    <div className="stack" style={{ gap: 18 }}>
+      <SettingsForm key={org.kiosk_token + org.name} org={org} origin={origin} reload={load} />
+      <Subscription org={org} people={people} />
+      <div><button className="btn" onClick={logout}>Se déconnecter</button></div>
+    </div>
+  );
+}
+
+function Subscription({ org, people }: { org: any; people: number }) {
+  const plan = planFor(people);
+  const end = new Date(new Date(org.created_at).getTime() + TRIAL_DAYS * 864e5);
+  const inTrial = end.getTime() > Date.now();
+  const fmt = (d: Date) => d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+  return (
+    <div className="card stack">
+      <h3>Mon abonnement</h3>
+      <div className="row between" style={{ alignItems: 'flex-end' }}>
+        <div>
+          <div className="soft small">Votre équipe compte {people} personne{people > 1 ? 's' : ''} (intérimaires en mission compris)</div>
+          <div style={{ font: '400 26px var(--title)', color: 'var(--gold2)' }}>Formule {plan.name}</div>
+        </div>
+        <b style={{ fontSize: 22 }}>{plan.price === null ? 'Sur devis' : `${plan.price} € / mois`}</b>
+      </div>
+      <div className="soft small">{org.is_demo
+        ? "Ceci est la démo : rien n'est facturé."
+        : inTrial ? `Essai gratuit jusqu'au ${fmt(end)}. Le paiement en ligne arrive bientôt : rien ne vous sera prélevé sans votre accord.` : "Votre essai gratuit est terminé. Le paiement en ligne arrive bientôt : nous vous contacterons."}</div>
+      <div className="grid2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8 }}>
+        {PLANS.map((p) => (
+          <div key={p.id} className="card line" style={{ padding: '10px 12px', borderColor: p.id === plan.id ? 'var(--gold)' : undefined }}>
+            <b>{p.name}</b>
+            <div className="mute small">{rangeLabel(p)}</div>
+            <div>{p.price === null ? 'Sur devis' : `${p.price} € / mois`}</div>
+          </div>
+        ))}
+      </div>
+      <div className="mute small">Tout est compris dans chaque formule : {INCLUDED.join(', ').toLowerCase()}.</div>
+    </div>
+  );
 }
 
 function SettingsForm({ org, origin, reload }: any) {
   const [name, setName] = useState(org.name);
   const [kind, setKind] = useState(org.kind);
+  const [city, setCity] = useState(org.city || '');
   const [presets, setPresets] = useState<any[]>(org.presets || []);
   const [confirm, setConfirm] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -47,13 +88,14 @@ function SettingsForm({ org, origin, reload }: any) {
       </div>
 
       <form className="card stack" onSubmit={(e) => { e.preventDefault(); a.run(async () => {
-        await api('/api/manager', { action: 'settings', name, kind, presets, minDepart: org.min_depart, minRecouche: org.min_recouche, workMinutes: org.work_minutes, housekeepingPoste: org.housekeeping_poste });
+        await api('/api/manager', { action: 'settings', name, kind, city, presets, minDepart: org.min_depart, minRecouche: org.min_recouche, workMinutes: org.work_minutes, housekeepingPoste: org.housekeeping_poste });
         setSaved(true); setTimeout(() => setSaved(false), 2500);
       }); }}>
         <h3>L'établissement</h3>
         <div className="grid2">
           <label className="field" htmlFor="st-n">Nom<input id="st-n" className="input" value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} /></label>
           <label className="field" htmlFor="st-k">Activité<input id="st-k" className="input" value={kind} onChange={(e) => setKind(e.target.value)} maxLength={30} /></label>
+          <label className="field" htmlFor="st-c">Ville<input id="st-c" className="input" value={city} onChange={(e) => setCity(e.target.value)} maxLength={60} /></label>
         </div>
         <h3 style={{ marginTop: 6 }}>Horaires types</h3>
         <div className="mute small">Ils apparaissent comme boutons quand vous remplissez le planning.</div>
@@ -70,7 +112,6 @@ function SettingsForm({ org, origin, reload }: any) {
         <div className="row"><button className="btn gold" disabled={a.busy}>Enregistrer</button>{saved && <span className="note">Enregistré.</span>}</div>
       </form>
 
-      <div><button className="btn" onClick={logout}>Se déconnecter</button></div>
     </div>
   );
 }

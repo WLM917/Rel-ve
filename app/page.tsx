@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { DemoButton } from '@/components/Demo';
+import { INCLUDED, PLANS, rangeLabel, TRIAL_DAYS } from '@/lib/plans';
 
 function BigBell() {
   return (
@@ -40,10 +41,11 @@ export default function Home() {
             <h1>Plus personne ne se déplace pour rien.</h1>
             <p>Relève envoie le planning sur le téléphone de chaque employé, le prévient dès qu'il change, compte ses heures et vous dit quand il manque du monde.</p>
             <div className="row">
-              <Link className="btn dark" href="/inscription">Créer mon établissement</Link>
-              <DemoButton className="btn" label="Voir la démo sans compte" />
+              <Link className="btn dark" href="/inscription">Je suis responsable</Link>
+              <Link className="btn" href="/rejoindre">Je suis employé</Link>
+              <DemoButton className="btn" label="Voir la démo" />
             </div>
-            <p className="small" style={{ margin: 0 }}>Pour les hôtels, les restaurants et toutes les équipes qui tournent. Déjà inscrit ? <Link href="/connexion" style={{ color: '#17130a', fontWeight: 600 }}>Se connecter</Link></p>
+            <p className="small" style={{ margin: 0 }}>Le responsable inscrit son établissement, ses employés le retrouvent dans l'appli. Déjà inscrit ? <Link href="/connexion" style={{ color: '#17130a', fontWeight: 600 }}>Se connecter</Link></p>
           </div>
           <BigBell />
         </div>
@@ -52,6 +54,23 @@ export default function Home() {
         <div className="feat">
           {FEATURES.map(([t, d]) => (<div className="card" key={t}><h3>{t}</h3><div className="soft">{d}</div></div>))}
         </div>
+        <section id="tarifs" className="stack" style={{ gap: 16, marginTop: 48 }}>
+          <div className="stack" style={{ gap: 6 }}>
+            <h2 style={{ font: '400 clamp(28px, 4vw, 40px)/1.1 var(--title)', color: 'var(--gold2)', margin: 0 }}>Un prix par établissement, selon la taille de l'équipe</h2>
+            <div className="soft">Le premier mois est offert ({TRIAL_DAYS} jours). Tout est compris : {INCLUDED.join(', ').toLowerCase()}.</div>
+          </div>
+          <div className="feat">
+            {PLANS.map((p) => (
+              <div className="card stack" key={p.id} style={{ gap: 6 }}>
+                <h3>{p.name}</h3>
+                <div className="soft">{rangeLabel(p)}</div>
+                <div style={{ font: '400 34px var(--title)' }}>{p.price === null ? 'Sur devis' : <>{p.price} €<span className="soft" style={{ font: "400 16px var(--body)" }}> / mois</span></>}</div>
+                <div className="mute small">{p.pitch}</div>
+              </div>
+            ))}
+          </div>
+          <div className="row"><Link className="btn gold" href="/inscription">Essayer gratuitement</Link></div>
+        </section>
       </main>
       <footer className="footer"><div className="wrap row between"><span>Relève</span><Link href="/confidentialite">Confidentialité</Link></div></footer>
     </>
