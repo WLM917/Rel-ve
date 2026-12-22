@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { DemoButton } from '@/components/Demo';
 import { INCLUDED, PLANS, rangeLabel, TRIAL_DAYS } from '@/lib/plans';
+import { ROLES } from '@/lib/roles';
 
 function BigBell() {
   return (
@@ -41,11 +42,11 @@ export default function Home() {
             <h1>Plus personne ne se déplace pour rien.</h1>
             <p>Relève envoie le planning sur le téléphone de chaque employé, le prévient dès qu'il change, compte ses heures et vous dit quand il manque du monde.</p>
             <div className="row">
-              <Link className="btn dark" href="/inscription">Je suis responsable</Link>
-              <Link className="btn" href="/rejoindre">Je suis employé</Link>
+              <Link className="btn dark" href="/inscription">Je suis patron ou directeur</Link>
+              <Link className="btn" href="/rejoindre">Je suis employé ou manager</Link>
               <DemoButton className="btn" label="Voir la démo" />
             </div>
-            <p className="small" style={{ margin: 0 }}>Le responsable inscrit son établissement, ses employés le retrouvent dans l'appli. Déjà inscrit ? <Link href="/connexion" style={{ color: '#17130a', fontWeight: 600 }}>Se connecter</Link></p>
+            <p className="small" style={{ margin: 0 }}>La direction inscrit l'établissement, l'équipe le retrouve dans l'appli. Déjà inscrit ? <Link href="/connexion" style={{ color: '#17130a', fontWeight: 600 }}>Se connecter</Link></p>
           </div>
           <BigBell />
         </div>
@@ -54,6 +55,22 @@ export default function Home() {
         <div className="feat">
           {FEATURES.map(([t, d]) => (<div className="card" key={t}><h3>{t}</h3><div className="soft">{d}</div></div>))}
         </div>
+        <section className="stack" style={{ gap: 16, marginTop: 48 }}>
+          <div className="stack" style={{ gap: 6 }}>
+            <h2 style={{ font: '400 clamp(28px, 4vw, 40px)/1.1 var(--title)', color: 'var(--gold2)', margin: 0 }}>Trois rôles, chacun à sa place</h2>
+            <div className="soft">Chacun ne voit que ce qui le concerne. Un employé n'entre jamais dans l'espace de la direction.</div>
+          </div>
+          <div className="feat">
+            {ROLES.map((r, i) => (
+              <div className="card stack" key={r.key} style={{ gap: 6 }}>
+                <span className="pill gold" style={{ alignSelf: 'flex-start' }}>{i + 1}</span>
+                <h3>{r.title}</h3>
+                <div className="mute small">{r.who}</div>
+                <div className="soft">{r.does}</div>
+              </div>
+            ))}
+          </div>
+        </section>
         <section id="tarifs" className="stack" style={{ gap: 16, marginTop: 48 }}>
           <div className="stack" style={{ gap: 6 }}>
             <h2 style={{ font: '400 clamp(28px, 4vw, 40px)/1.1 var(--title)', color: 'var(--gold2)', margin: 0 }}>Un prix par établissement, selon la taille de l'équipe</h2>

@@ -20,7 +20,7 @@ function Avatar({ c }: { c: any }) {
   );
 }
 
-const label = (p: any) => (p.role === 'manager' ? 'Responsable' : p.is_lead ? `Manager${p.poste ? ` · ${p.poste}` : ''}` : p.poste || '');
+const label = (p: any) => (p.role === 'manager' ? 'Direction' : p.is_lead ? `Manager${p.poste ? ` · ${p.poste}` : ''}` : p.poste || '');
 
 export function Messages({ split = false, role }: { split?: boolean; role: 'manager' | 'employee' }) {
   const [convs, setConvs] = useState<any[] | null>(null);

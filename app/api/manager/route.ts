@@ -181,6 +181,7 @@ export const GET = guard(async (req) => {
     case 'week': return ok(await weekView(c, start));
     case 'team': return ok({
       team: await team(c), requests: await requests(c.org),
+      direction: await q("select id, name from users where org_id = $1 and role = 'manager' and active order by created_at", [c.org]),
       me: { id: c.u.id, owner: c.owner, all: c.all, postes: c.u.lead_postes || [] },
     });
     case 'pending': return ok({ pending: (await requests(c.org)).length });

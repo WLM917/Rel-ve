@@ -30,7 +30,7 @@ export function JoinFlow() {
     return (
       <div className="card stack" style={{ gap: 10 }}>
         <h3>Demande envoyée</h3>
-        <div className="soft">Ton responsable chez <b>{sent}</b> va recevoir ta demande. Dès qu'il l'accepte, connecte-toi avec ton téléphone (ou ton e-mail) et ton mot de passe : ton planning sera là.</div>
+        <div className="soft">La direction de <b>{sent}</b> va recevoir ta demande. Dès qu'il l'accepte, connecte-toi avec ton téléphone (ou ton e-mail) et ton mot de passe : ton planning sera là.</div>
         <Link className="btn gold block" href="/connexion">Aller à la connexion</Link>
       </div>
     );
@@ -83,7 +83,7 @@ function JoinForm({ org, back, done }: { org: Org; back: () => void; done: (name
       </label>
       <div className="err" role="alert">{a.err}</div>
       <button className="btn gold block" disabled={a.busy}>{a.busy ? 'Envoi…' : 'Envoyer ma demande'}</button>
-      <div className="mute small">Ton responsable doit accepter ta demande : personne ne peut entrer dans une équipe sans son accord.</div>
+      <div className="mute small">La direction (ou ton manager) doit accepter ta demande : personne n'entre dans une équipe sans son accord.</div>
     </form>
   );
 }

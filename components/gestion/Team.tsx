@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { dayMonth, today } from '@/lib/util';
+import { ROLES } from '@/lib/roles';
 import { api, CopyButton, useAction } from '../ui';
 
 const POSTES = ['Réception', 'Étages', 'Restaurant', 'Cuisine', 'Bar', 'Plonge', 'Maintenance'];
@@ -85,16 +86,18 @@ export function Team() {
   const [list, setList] = useState<any[] | null>(null);
   const [reqs, setReqs] = useState<any[]>([]);
   const [me, setMe] = useState<any>({ owner: true, all: true, postes: [] });
+  const [direction, setDirection] = useState<any[]>([]);
   const [adding, setAdding] = useState(false);
   const [fresh, setFresh] = useState('');
   const [origin, setOrigin] = useState('');
   const a = useAction();
-  const load = useCallback(async () => { const r = await api('/api/manager?view=team'); setList(r.team); setReqs(r.requests || []); if (r.me) setMe(r.me); }, []);
+  const load = useCallback(async () => { const r = await api('/api/manager?view=team'); setList(r.team); setReqs(r.requests || []); if (r.me) setMe(r.me); setDirection(r.direction || []); }, []);
   useEffect(() => { setOrigin(window.location.origin); load().catch((e) => a.setErr(e.message)); }, [load]);
 
   if (!list) return <p className="mute">{a.err || 'Chargement…'}</p>;
   const postes = [...new Set([...list.map((p) => (p.poste || '').trim()).filter(Boolean), ...(me.postes || [])])].sort();
   const ctx = { me, postes };
+  const leads = list.filter((p) => p.is_lead), staff = list.filter((p) => !p.is_lead);
   return (
     <div className="stack" style={{ gap: 18 }}>
       <div className="row between">
@@ -103,16 +106,37 @@ export function Team() {
       </div>
       {reqs.length > 0 && <Requests requests={reqs} team={list} reload={load} me={me} />}
       {!me.owner && <div className="card line soft small">Vous êtes manager{me.all ? '' : ` de : ${me.postes.join(', ')}`}. Vous voyez et gérez {me.all ? 'toute l’équipe' : 'les personnes de ces postes'}. Les réglages de l'établissement, l'abonnement et la nomination des managers restent au responsable.</div>}
-      <div className="soft">Deux façons de faire entrer quelqu'un : il télécharge l'appli, choisit « Je suis employé » et cherche votre établissement (sa demande arrive ici), ou vous l'ajoutez vous-même et lui envoyez son lien par SMS ou WhatsApp. Chacun a aussi un code à 4 chiffres pour la badgeuse.</div>
+      <div className="soft">Deux façons de faire entrer quelqu'un : il télécharge l'appli, choisit « Employé ou manager » et cherche votre établissement (sa demande arrive ici), ou vous l'ajoutez vous-même et lui envoyez son lien par SMS ou WhatsApp. Chacun a aussi un code à 4 chiffres pour la badgeuse.</div>
       {adding && (
         <PersonForm ctx={ctx} initial={{ ...blank, poste: !me.all && me.postes.length === 1 ? me.postes[0] : '' }} title="Nouvelle personne" onCancel={() => setAdding(false)}
           onSave={async (f: any) => { const r = await api('/api/manager', { action: 'employee-add', ...f }); setAdding(false); setFresh(r.id); await load(); }} />
       )}
-      {list.length === 0 && !adding && <div className="card mute">Personne pour l'instant.</div>}
-      <div className="grid2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))' }}>
-        {list.map((p) => <Person key={p.id} p={p} ctx={ctx} origin={origin} fresh={p.id === fresh} reload={load} />)}
-      </div>
+      <Section role={ROLES[0]} count={direction.length}>
+        {direction.map((d) => (
+          <div key={d.id} className="card row between"><div><h3>{d.name}</h3><div className="mute small">Accès à tout l'établissement</div></div><span className="pill gold">Direction</span></div>
+        ))}
+      </Section>
+      <Section role={ROLES[1]} count={leads.length}>
+        {leads.length === 0 && <div className="card line mute small">{me.owner ? "Aucun manager pour l'instant. Pour en nommer un : ouvrez la fiche d'un employé avec « Modifier », puis choisissez « Manager » dans « Rôle dans l'appli »." : 'Aucun autre manager.'}</div>}
+        {leads.map((p) => <Person key={p.id} p={p} ctx={ctx} origin={origin} fresh={p.id === fresh} reload={load} />)}
+      </Section>
+      <Section role={ROLES[2]} count={staff.length}>
+        {staff.length === 0 && !adding && <div className="card line mute small">Personne pour l'instant.</div>}
+        {staff.map((p) => <Person key={p.id} p={p} ctx={ctx} origin={origin} fresh={p.id === fresh} reload={load} />)}
+      </Section>
     </div>
+  );
+}
+
+function Section({ role, count, children }: { role: (typeof ROLES)[number]; count: number; children: React.ReactNode }) {
+  return (
+    <section className="stack" style={{ gap: 10 }}>
+      <div>
+        <h2 style={{ font: '400 26px var(--title)', color: 'var(--gold2)', margin: 0 }}>{role.title} <span className="mute" style={{ font: '400 18px var(--body)' }}>({count})</span></h2>
+        <div className="mute small">{role.who} · {role.does}</div>
+      </div>
+      <div className="grid2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))' }}>{children}</div>
+    </section>
   );
 }
 
