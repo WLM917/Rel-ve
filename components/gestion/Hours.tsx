@@ -1,9 +1,10 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { balance, counterBadge, dayMonth, fmtMin, TONE } from '@/lib/util';
+import { splitText } from '@/lib/rules';
+import { balance, counterBadge, dayMonth, fmtMin, today, TONE } from '@/lib/util';
 import { api, useAction, WeekNav } from '../ui';
 
-export function Hours({ start, setStart }: { start: string; setStart: (s: string) => void }) {
+export function Hours({ start, setStart, owner }: { start: string; setStart: (s: string) => void; owner?: boolean }) {
   const [d, setD] = useState<any>(null);
   const a = useAction();
   const load = useCallback(async () => setD(await api(`/api/manager?view=hours&start=${start}`)), [start]);
@@ -39,13 +40,15 @@ export function Hours({ start, setStart }: { start: string; setStart: (s: string
                     {r.missing > 0 && <div className="small warn">{r.missing} fin de service non badgée</div>}</td>
                   <td className="num">{fmtMin(r.contractMin)}</td>
                   <td className="num"><b>{fmtMin(r.workedMin)}</b></td>
-                  <td className="num" style={{ color: TONE[b.tone], fontWeight: strong ? 700 : 500, fontSize: strong ? 18 : 16 }}>{b.text}</td>
+                  <td className="num" style={{ color: TONE[b.tone], fontWeight: strong ? 700 : 500, fontSize: strong ? 18 : 16 }}>{b.text}
+                    {b.tone === 'plus' && r.split && splitText(r.split) && <div className="small soft" style={{ fontWeight: 400 }}>{splitText(r.split)}</div>}</td>
                 </tr>
               );
             })}
           </tbody>
         </table>
       </div>
+      {owner && <PayExport convention={d.convention} />}
       <div className="stack small" style={{ gap: 4 }}>
         <div><b style={{ color: 'var(--plus)' }}>En vert</b> <span className="soft">: heures faites en plus du contrat (heures sup).</span></div>
         <div><b style={{ color: 'var(--minus)' }}>En rouge</b> <span className="soft">: heures en moins par rapport au contrat.</span></div>
@@ -109,6 +112,24 @@ function Counters({ rows, reload }: { rows: any[]; reload: () => Promise<void> }
       </div>
       <div className="err" role="alert">{a.err}</div>
       <div className="mute small">Chaque semaine terminée, on compare les heures badgées (pauses retirées) au contrat, et on additionne. Le compteur démarre le lundi qui suit l'arrivée de la personne dans l'appli. Une semaine sans aucun pointage (congés, absence) n'est pas comptée.</div>
+    </div>
+  );
+}
+
+/** Export paie du mois pour le comptable (CSV qui s'ouvre dans Excel). */
+function PayExport({ convention }: { convention: string }) {
+  const [month, setMonth] = useState(today().slice(0, 7));
+  return (
+    <div className="card stack" style={{ gap: 10 }}>
+      <h3>Export paie du mois</h3>
+      <div className="soft small">Un fichier par mois, à envoyer à votre comptable : heures prévues, heures badgées, heures sup par taux de majoration ({convention === 'code' ? '+25 % puis +50 %, Code du travail' : '+10 %, +20 % puis +50 %, convention HCR'}), heures complémentaires des temps partiels et heures dues.</div>
+      <div className="row">
+        <label className="field" htmlFor="exp-m" style={{ maxWidth: 220 }}>Mois
+          <input id="exp-m" className="input" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
+        </label>
+        <a className="btn gold" href={`/api/manager/export?month=${month}`} download>Télécharger le fichier</a>
+      </div>
+      <div className="mute small">Les heures sup se comptent par semaine : une semaine est rattachée au mois où elle se termine. À faire valider par votre comptable.</div>
     </div>
   );
 }

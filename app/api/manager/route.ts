@@ -2,6 +2,7 @@ import { currentUser, isBoss, newToken, normPoste, uniquePin, type User } from '
 import { one, q, tx } from '@/lib/db';
 import { counters, PERSON_COLS, type Person } from '@/lib/counter';
 import { sessionsFor } from '@/lib/hours';
+import { asConvention, checkWeek, CONVENTIONS, splitWeek } from '@/lib/rules';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
 import { sendPush } from '@/lib/push';
 import {
@@ -85,7 +86,7 @@ async function weekView(c: Ctx, start: string) {
          from notifications n join users u on u.id = n.user_id
         where n.org_id = $1 and n.week_start = $2 and u.active
         group by n.user_id, u.name, u.poste order by u.name`, [orgId, start]),
-    one<{ presets: Preset[] }>('select presets from orgs where id = $1', [orgId]),
+    one<{ presets: Preset[]; convention: string }>('select presets, convention from orgs where id = $1', [orgId]),
   ]);
   const employees = allEmployees.filter((e: any) => sees(c, e));
   const mine = new Set(employees.map((e: any) => e.id));
@@ -98,6 +99,76 @@ async function weekView(c: Ctx, start: string) {
     published: seenRows.length > 0 || shifts.some((s) => s.p_on),
     seen: { total: seenRows.length, count: seenRows.filter((r) => r.seen).length, unseen: seenRows.filter((r) => !r.seen).map((r) => r.name) },
     presets: org?.presets || [],
+    convention: asConvention(org?.convention),
+    alerts: checkWeek(start, employees as any, shifts.filter((s) => s.d_on && s.d_start && s.d_end) as any, asConvention(org?.convention)),
+  };
+}
+
+// Encadrement : managers nommés, et les postes de direction / chef de cuisine / manager.
+const isEncadrant = (p: { is_lead?: boolean; poste?: string }) =>
+  !!p.is_lead || /direct|g[ée]rant|chef de cuisine|manager|responsable/i.test(p.poste || '');
+const toMin = (t: string) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const money = (n: number) => Math.round(n * 100) / 100;
+
+async function pilotageView(c: Ctx, start: string) {
+  ownerOnly(c);
+  const orgId = c.org, end = addDays(start, 6), days = weekDays(start);
+  const [people, shifts, rev, org] = await Promise.all([
+    q<any>(`select id, name, poste, is_lead, hourly_cost from users where org_id = $1 and role = 'employee' and active order by name`, [orgId]),
+    q<{ user_id: string; day: string; d_start: string; d_end: string }>(
+      'select user_id, day, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on', [orgId, start, end]),
+    q<{ day: string; forecast: string | null; actual: string | null }>('select day, forecast, actual from revenue where org_id = $1 and day between $2 and $3', [orgId, start, end]),
+    one<{ ratio_target: string | null }>('select ratio_target from orgs where id = $1', [orgId]),
+  ]);
+  const sessions = await sessionsFor(orgId, null, start);
+  const cost = new Map(people.map((p) => [p.id, p.hourly_cost == null ? null : Number(p.hourly_cost)]));
+  const byId = new Map(people.map((p) => [p.id, p]));
+  const missing = new Set<string>();
+
+  const rows = days.map((day) => {
+    const ds = shifts.filter((s) => s.day === day);
+    let plannedMin = 0, plannedCost = 0, badgedMin = 0, badgedCost = 0;
+    for (const s of ds) {
+      const m = shiftMinutes(s.d_start, s.d_end), k = cost.get(s.user_id);
+      plannedMin += m;
+      if (k == null) missing.add(s.user_id); else plannedCost += (m / 60) * k;
+    }
+    for (const [uid, list] of sessions) {
+      if (!byId.has(uid)) continue;
+      for (const x of list.filter((x) => x.day === day)) {
+        const k = cost.get(uid);
+        badgedMin += x.workMin;
+        if (k == null) missing.add(uid); else badgedCost += (x.workMin / 60) * k;
+      }
+    }
+    // Encadrement en même temps : chaque paire d'encadrants dont les services se chevauchent.
+    const lead = ds.filter((s) => isEncadrant(byId.get(s.user_id) || {}));
+    const overlaps: any[] = [];
+    for (let i = 0; i < lead.length; i++) for (let j = i + 1; j < lead.length; j++) {
+      const a = lead[i], b = lead[j];
+      if (a.user_id === b.user_id) continue;
+      const a1 = toMin(a.d_start), a2 = a1 + shiftMinutes(a.d_start, a.d_end);
+      const b1 = toMin(b.d_start), b2 = b1 + shiftMinutes(b.d_start, b.d_end);
+      const from = Math.max(a1, b1), to = Math.min(a2, b2);
+      if (to - from < 60) continue;
+      const ka = cost.get(a.user_id), kb = cost.get(b.user_id);
+      const hhmm = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+      overlaps.push({
+        a: byId.get(a.user_id).name, b: byId.get(b.user_id).name, from: hhmm(from), to: hhmm(to), minutes: to - from,
+        cost: ka == null || kb == null ? null : money(((to - from) / 60) * (ka + kb)),
+      });
+    }
+    const r = rev.find((x) => x.day === day);
+    return {
+      day, plannedMin, plannedCost: money(plannedCost), badgedMin, badgedCost: money(badgedCost),
+      forecast: r?.forecast == null ? null : Number(r.forecast), actual: r?.actual == null ? null : Number(r.actual), overlaps,
+    };
+  });
+  return {
+    start, label: weekLabel(start), rows,
+    target: org?.ratio_target == null ? null : Number(org.ratio_target),
+    missing: [...missing].map((id) => byId.get(id)?.name).filter(Boolean).sort(),
+    encadrants: people.filter(isEncadrant).map((p) => p.name),
   };
 }
 
@@ -117,9 +188,10 @@ async function peopleCount(orgId: string) {
 async function team(c: Ctx) {
   const rows = await q<any>(
     `select id, name, poste, contract, mission_start, mission_end, weekly_hours, badge_pin, invite_token,
-            (password_hash is not null) as activated, is_lead, lead_postes
+            (password_hash is not null) as activated, is_lead, lead_postes, hourly_cost
        from users where org_id = $1 and role = 'employee' and active order by name`, [c.org]);
-  return rows.filter((r) => sees(c, r));
+  // Le coût horaire est une donnée de paie : seule la direction le voit.
+  return rows.filter((r) => sees(c, r)).map((r) => (c.owner ? r : { ...r, hourly_cost: undefined }));
 }
 
 async function effectifView(orgId: string, start: string) {
@@ -162,7 +234,9 @@ async function hoursView(c: Ctx, start: string) {
     `select ${PERSON_COLS}, name, poste from users where org_id = $1 and role = 'employee' and active order by name`, [orgId]))
     .filter((p) => sees(c, p as any));
   const cnt = await counters(orgId, people);
+  const conv = asConvention((await one<{ convention: string }>('select convention from orgs where id = $1', [orgId]))?.convention);
   return {
+    convention: conv,
     start, label: weekLabel(start), state: weekState(start),
     counters: people.map((p) => ({ id: p.id, name: p.name, poste: p.poste, contract: p.contract, ...cnt.get(p.id)! })),
     rows: employees.map((e: any) => {
@@ -170,10 +244,12 @@ async function hoursView(c: Ctx, start: string) {
       const plannedMin = mine.reduce((a, s) => a + shiftMinutes(s.d_start, s.d_end), 0);
       const plannedToDate = mine.filter((s) => s.day <= t).reduce((a, s) => a + shiftMinutes(s.d_start, s.d_end), 0);
       const list = sessions.get(e.id) || [];
+      const contractMin = contractMinutes(Number(e.weekly_hours), start, e.contract === 'interim' ? e.mission_start : null, e.contract === 'interim' ? e.mission_end : null);
+      const workedMin = list.reduce((a, s) => a + s.workMin, 0);
       return {
         id: e.id, name: e.name, poste: e.poste, contract: e.contract, weekly_hours: Number(e.weekly_hours),
-        contractMin: contractMinutes(Number(e.weekly_hours), start, e.contract === 'interim' ? e.mission_start : null, e.contract === 'interim' ? e.mission_end : null),
-        plannedMin, plannedToDate, workedMin: list.reduce((a, s) => a + s.workMin, 0),
+        contractMin, split: splitWeek(workedMin, contractMin, Number(e.weekly_hours), conv),
+        plannedMin, plannedToDate, workedMin,
         missing: list.filter((s) => s.missingEnd).length, ongoing: list.some((s) => s.ongoing),
       };
     }),
@@ -194,10 +270,12 @@ export const GET = guard(async (req) => {
     case 'pending': return ok({ pending: (await requests(c.org)).length });
     case 'effectif': housekeepingOnly(c); return ok(await effectifView(c.org, start));
     case 'hours': return ok(await hoursView(c, start));
+    case 'pilotage': return ok(await pilotageView(c, start));
     case 'settings':
       ownerOnly(c);
       return ok({
-        org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo from orgs where id = $1', [c.org]),
+        org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo, convention, ratio_target from orgs where id = $1', [c.org]),
+        conventions: CONVENTIONS,
         people: await peopleCount(c.org),
       });
     default: return fail('Vue inconnue.');
@@ -216,6 +294,13 @@ async function employeeOf(c: Ctx, id: unknown) {
 // Un manager ne touche pas à la fiche d'un autre manager : c'est le rôle du responsable.
 function notOtherLead(c: Ctx, e: any) {
   if (!c.owner && e.is_lead && e.id !== c.u.id) throw new UserError("Seul le responsable peut modifier la fiche d'un autre manager.");
+}
+
+function costOf(v: unknown) {
+  if (v === '' || v == null) return null;
+  const n = Number(String(v).replace(',', '.'));
+  if (!(n >= 0 && n <= 500)) throw new UserError('Le coût horaire doit être un nombre entre 0 et 500 €.');
+  return Math.round(n * 100) / 100;
 }
 
 function employeeFields(b: any) {
@@ -349,6 +434,7 @@ export const POST = guard(async (req) => {
         const l = leadFields(b);
         await q('update users set is_lead = true, lead_postes = $1 where id = $2', [l.postes, (e as any).id]);
       }
+      if (c.owner && 'hourlyCost' in b) await q('update users set hourly_cost = $1 where id = $2', [costOf(b.hourlyCost), (e as any).id]);
       return ok({ id: (e as any).id });
     }
 
@@ -361,6 +447,7 @@ export const POST = guard(async (req) => {
         const l = leadFields(b);
         await q('update users set is_lead = $1, lead_postes = $2 where id = $3', [l.lead, l.postes, e.id]);
       }
+      if (c.owner && 'hourlyCost' in b) await q('update users set hourly_cost = $1 where id = $2', [costOf(b.hourlyCost), e.id]);
       await q(
         `update users set name = $1, poste = $2, contract = $3, mission_start = $4, mission_end = $5, weekly_hours = $6 where id = $7`,
         [f.name, f.poste, f.contract, f.ms, f.me, f.weekly, e.id]);
@@ -423,6 +510,22 @@ export const POST = guard(async (req) => {
       return ok({ id: res.userId });
     }
 
+    case 'revenue': {
+      ownerOnly(c);
+      if (!isDate(b.day)) throw new UserError('Jour invalide.');
+      const val = (v: unknown) => {
+        if (v === '' || v == null) return null;
+        const n = Number(String(v).replace(/\s/g, '').replace(',', '.'));
+        if (!(n >= 0 && n < 1e8)) throw new UserError("Le chiffre d'affaires doit être un montant positif.");
+        return Math.round(n * 100) / 100;
+      };
+      await q(
+        `insert into revenue(org_id, day, forecast, actual) values ($1, $2, $3, $4)
+         on conflict (org_id, day) do update set forecast = excluded.forecast, actual = excluded.actual`,
+        [org, b.day, val(b.forecast), val(b.actual)]);
+      return ok();
+    }
+
     case 'counter-reset': {
       const e = await employeeOf(c, b.id);
       notOtherLead(c, e);
@@ -452,6 +555,12 @@ export const POST = guard(async (req) => {
 
     case 'settings': {
       ownerOnly(c);
+      if ('convention' in b) await q('update orgs set convention = $1 where id = $2', [asConvention(b.convention), org]);
+      if ('ratioTarget' in b) {
+        const t = b.ratioTarget === '' || b.ratioTarget == null ? null : Number(String(b.ratioTarget).replace(',', '.'));
+        if (t != null && !(t > 0 && t < 100)) throw new UserError("L'objectif de ratio doit être un pourcentage entre 1 et 99.");
+        await q('update orgs set ratio_target = $1 where id = $2', [t, org]);
+      }
       const name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', hk = str(b.housekeepingPoste, 40) || 'Étages', city = str(b.city, 60);
       const md = Math.round(Number(b.minDepart)), mr = Math.round(Number(b.minRecouche)), wm = Math.round(Number(b.workMinutes));
       if (!name) throw new UserError("Indiquez le nom de l'établissement.");

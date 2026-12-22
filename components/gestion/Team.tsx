@@ -152,7 +152,7 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
   if (edit) {
     return (
       <PersonForm ctx={ctx} title={`Modifier ${p.name}`} onCancel={() => setEdit(false)}
-        initial={{ name: p.name, poste: p.poste, contract: p.contract, missionStart: p.mission_start || today(), missionEnd: p.mission_end || '', weeklyHours: Number(p.weekly_hours), lead: !!p.is_lead, leadPostes: p.lead_postes || [] }}
+        initial={{ name: p.name, poste: p.poste, contract: p.contract, missionStart: p.mission_start || today(), missionEnd: p.mission_end || '', weeklyHours: Number(p.weekly_hours), lead: !!p.is_lead, leadPostes: p.lead_postes || [], hourlyCost: p.hourly_cost == null ? '' : String(p.hourly_cost).replace('.', ',') }}
         onSave={async (f: any) => { await api('/api/manager', { action: 'employee-update', id: p.id, ...f }); setEdit(false); await reload(); }} />
     );
   }
@@ -238,6 +238,12 @@ function PersonForm({ ctx, initial, title, onSave, onCancel }: any) {
         </div>
       )}
       {f.contract === 'interim' && <div className="mute small">Son planning s'affiche jusqu'au dernier jour de mission, puis son accès se ferme tout seul.</div>}
+      {owner && (
+        <label className="field" htmlFor={id('cost')}>Coût horaire chargé (€ / heure), visible seulement par la direction
+          <input id={id('cost')} className="input" inputMode="decimal" value={f.hourlyCost ?? ''} onChange={set('hourlyCost')} placeholder="Ex. 18,50" style={{ maxWidth: 200 }} />
+          <span className="mute small">Ce que vous coûte 1 heure de cette personne, charges patronales comprises (votre comptable peut vous le donner). Sert au Pilotage : masse salariale et ratio sur le chiffre d'affaires.</span>
+        </label>
+      )}
       {owner && (
         <div className="card line stack" style={{ gap: 10 }}>
           <b>Rôle dans l'appli</b>

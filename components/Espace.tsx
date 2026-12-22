@@ -1,5 +1,6 @@
 'use client';
 import { CounterCard } from './Counter';
+import { splitText } from '@/lib/rules';
 import { useCallback, useEffect, useState } from 'react';
 import { balance, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today, TONE } from '@/lib/util';
 import { api, Bell, logout, useAction, WeekNav } from './ui';
@@ -208,6 +209,7 @@ function Bilan({ d }: { d: any }) {
       <div>
         <div className="mute small">Contrat : {fmtMin(d.contractMin)} cette semaine</div>
         <div className="soft small" style={{ marginTop: 2 }}>{msg}</div>
+        {b.tone === 'plus' && d.split && splitText(d.split) && <div className="small" style={{ marginTop: 4, color: 'var(--plus)' }}>Dont {splitText(d.split)}</div>}
       </div>
       <div style={{ font: `400 ${big ? 34 : 22}px var(--title)`, color: TONE[b.tone], whiteSpace: 'nowrap' }}>{b.text}</div>
     </div>

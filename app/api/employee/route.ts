@@ -2,6 +2,7 @@ import { currentUser } from '@/lib/auth';
 import { one, q } from '@/lib/db';
 import { counters, PERSON_COLS, type Person } from '@/lib/counter';
 import { sessionsFor } from '@/lib/hours';
+import { asConvention, splitWeek } from '@/lib/rules';
 import { AuthError, fail, guard, ok, readBody, UserError } from '@/lib/http';
 import { vapidPublicKey } from '@/lib/push';
 import { addDays, contractMinutes, isDate, mondayOf, today, weekDays, weekLabel, weekState } from '@/lib/util';
@@ -49,10 +50,13 @@ export const GET = guard(async (req) => {
   if (view === 'hours') {
     const sessions = (await sessionsFor(u.org_id, [u.id], start)).get(u.id) || [];
     const interim = u.contract === 'interim';
+    const total = sessions.reduce((a, s) => a + s.workMin, 0);
+    const contractMin = contractMinutes(Number(u.weekly_hours), start, interim ? u.mission_start : null, interim ? u.mission_end : null);
+    const conv = asConvention((await one<{ convention: string }>('select convention from orgs where id = $1', [u.org_id]))?.convention);
     return ok({
-      start, label: weekLabel(start), sessions, total: sessions.reduce((a, s) => a + s.workMin, 0),
-      state: weekState(start), weeklyHours: Number(u.weekly_hours),
-      contractMin: contractMinutes(Number(u.weekly_hours), start, interim ? u.mission_start : null, interim ? u.mission_end : null),
+      start, label: weekLabel(start), sessions, total,
+      state: weekState(start), weeklyHours: Number(u.weekly_hours), contractMin,
+      split: splitWeek(total, contractMin, Number(u.weekly_hours), conv),
       counter: await myCounter(),
     });
   }

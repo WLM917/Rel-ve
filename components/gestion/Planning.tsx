@@ -54,6 +54,7 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
       </div>
       {(msg || a.err) && <div role="status" className={a.err ? 'err' : 'note'}>{a.err || msg}</div>}
       {d.seen.unseen.length > 0 && <div className="mute small">Pas encore vu : {d.seen.unseen.join(', ')}</div>}
+      {d.alerts?.length > 0 && <LawAlerts list={d.alerts} convention={d.convention} />}
 
       {d.employees.length === 0 ? (
         <div className="card stack">
@@ -169,6 +170,29 @@ function ShiftRow({ s, busy, onSave, onDelete }: any) {
       <input className="input" style={{ width: 140 }} type="time" aria-label="Fin" value={endT} onChange={(e) => setEndT(e.target.value)} />
       <button className="btn gold small" disabled={busy || !changed} onClick={() => onSave({ id: s.id, label, start: startT, end: endT })}>Enregistrer</button>
       <button className="btn small" disabled={busy} onClick={onDelete}>{s.id ? 'Retirer' : 'Annuler'}</button>
+    </div>
+  );
+}
+
+/** Les alertes Code du travail / convention HCR sur le planning de la semaine (elles n'empêchent pas de publier). */
+function LawAlerts({ list, convention }: { list: any[]; convention: string }) {
+  const [open, setOpen] = useState(list.length <= 4);
+  const danger = list.filter((x) => x.level === 'danger').length;
+  return (
+    <div className="card stack" style={{ gap: 8, border: `1px solid ${danger ? 'var(--minus)' : 'var(--gold)'}` }}>
+      <button type="button" className="row between" onClick={() => setOpen(!open)} aria-expanded={open}
+        style={{ background: 'none', border: 0, color: 'inherit', font: 'inherit', padding: 0, cursor: 'pointer', textAlign: 'left' }}>
+        <b style={{ color: danger ? 'var(--minus)' : 'var(--gold2)' }}>
+          {list.length} alerte{list.length > 1 ? 's' : ''} sur le temps de travail ({convention === 'hcr' ? 'convention HCR' : 'Code du travail'})
+        </b>
+        <span className="mute small">{open ? 'Masquer' : 'Voir'}</span>
+      </button>
+      {open && list.map((x, i) => (
+        <div key={i} className="small" style={{ color: x.level === 'danger' ? 'var(--minus)' : 'var(--soft)' }}>
+          <b>{x.name}</b>{x.day ? ` · ${longDay(x.day)}` : ' · semaine'} : {x.text}
+        </div>
+      ))}
+      {open && <div className="mute small">Durées calculées sur le planning, pauses comprises. Vous pouvez quand même publier : ce sont des alertes pour vous aider, pas des blocages.</div>}
     </div>
   );
 }

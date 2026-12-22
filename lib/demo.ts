@@ -12,9 +12,9 @@ const TEAM: [string, string, 'salarie' | 'interim', string, string][] = [
   ['Awa Diallo', 'Étages', 'salarie', 'MMRMMMR', '5719'],
   ['Léa Fontaine', 'Étages', 'salarie', 'RMMMRMM', '6093'],
   ['Fatou Camara', 'Étages', 'interim', 'MRMRMMM', '7350'],
-  ['Thomas Girard', 'Restaurant', 'salarie', 'SSRSSSR', '8462'],
+  ['Thomas Girard', 'Chef de cuisine', 'salarie', 'SSRJSSR', '8462'],
 ];
-const T: Record<string, [string, string, string]> = { M: ['Matin', '07:00', '14:30'], S: ['Soir', '14:30', '22:00'], N: ['Nuit', '22:00', '05:30'] };
+const T: Record<string, [string, string, string]> = { M: ['Matin', '07:00', '14:30'], S: ['Soir', '14:30', '22:00'], N: ['Nuit', '22:00', '05:30'], J: ['Journée', '10:00', '18:00'] };
 const OCC = [[22, 40], [18, 44], [24, 38], [20, 42], [30, 40], [38, 34], [36, 20]];
 const SEEN = ['Hugo Perrin', 'Chloé Martin', 'Awa Diallo', 'Thomas Girard'];
 
@@ -47,6 +47,17 @@ export async function createDemo() {
     await c.query('update users set weekly_hours = 21 where id = $1', [ids['Chloé Martin']]);
     // Awa est la manager des étages (gouvernante) : elle fait le planning de son service.
     await c.query(`update users set is_lead = true, lead_postes = '{Étages}' where id = $1`, [ids['Awa Diallo']]);
+    // Coûts horaires chargés (inventés) et chiffre d'affaires de la semaine, pour l'écran Pilotage.
+    const COST: Record<string, number> = { 'Inès Morel': 17.5, 'Hugo Perrin': 18.4, 'Chloé Martin': 16.8, 'Awa Diallo': 21, 'Léa Fontaine': 16.2, 'Fatou Camara': 24, 'Thomas Girard': 28.5 };
+    for (const [name, k] of Object.entries(COST)) await c.query('update users set hourly_cost = $1 where id = $2', [k, ids[name]]);
+    await c.query('update orgs set ratio_target = 30 where id = $1', [org]);
+    const CA = [1650, 1480, 1720, 1560, 2350, 2900, 2100];
+    const t0 = today();
+    for (const week of [prev, mon]) for (let i = 0; i < 7; i++) {
+      const day = addDays(week, i);
+      await c.query('insert into revenue(org_id, day, forecast, actual) values ($1, $2, $3, $4)',
+        [org, day, CA[i], day < t0 ? Math.round(CA[i] * (0.9 + ((i * 37) % 20) / 100)) : null]);
+    }
     // Le compteur d'heures de la démo démarre la semaine dernière (la première semaine badgée).
     await c.query(`update users set counter_from = $1 where org_id = $2 and role = 'employee'`, [addDays(mondayOf(today()), -7), org]);
 

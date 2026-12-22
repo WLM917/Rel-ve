@@ -72,6 +72,8 @@ function SettingsForm({ org, origin, reload }: any) {
   const [name, setName] = useState(org.name);
   const [kind, setKind] = useState(org.kind);
   const [city, setCity] = useState(org.city || '');
+  const [convention, setConvention] = useState(org.convention || 'hcr');
+  const [ratio, setRatio] = useState(org.ratio_target == null ? '' : String(org.ratio_target).replace('.', ','));
   const [presets, setPresets] = useState<any[]>(org.presets || []);
   const [confirm, setConfirm] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -104,7 +106,7 @@ function SettingsForm({ org, origin, reload }: any) {
       </div>
 
       <form className="card stack" onSubmit={(e) => { e.preventDefault(); a.run(async () => {
-        await api('/api/manager', { action: 'settings', name, kind, city, presets, minDepart: org.min_depart, minRecouche: org.min_recouche, workMinutes: org.work_minutes, housekeepingPoste: org.housekeeping_poste });
+        await api('/api/manager', { action: 'settings', name, kind, city, presets, convention, ratioTarget: ratio, minDepart: org.min_depart, minRecouche: org.min_recouche, workMinutes: org.work_minutes, housekeepingPoste: org.housekeeping_poste });
         setSaved(true); setTimeout(() => setSaved(false), 2500);
       }); }}>
         <h3>L'établissement</h3>
@@ -113,6 +115,19 @@ function SettingsForm({ org, origin, reload }: any) {
           <label className="field" htmlFor="st-k">Activité<input id="st-k" className="input" value={kind} onChange={(e) => setKind(e.target.value)} maxLength={30} /></label>
           <label className="field" htmlFor="st-c">Ville<input id="st-c" className="input" value={city} onChange={(e) => setCity(e.target.value)} maxLength={60} /></label>
         </div>
+        <h3 style={{ marginTop: 6 }}>Règles du temps de travail</h3>
+        <div className="grid2">
+          <label className="field" htmlFor="st-conv">Règles appliquées
+            <select id="st-conv" className="input" value={convention} onChange={(e) => setConvention(e.target.value)}>
+              <option value="hcr">Convention HCR (hôtels, cafés, restaurants)</option>
+              <option value="code">Code du travail (règles générales)</option>
+            </select>
+          </label>
+          <label className="field" htmlFor="st-ratio">Objectif de ratio masse salariale / CA (%)
+            <input id="st-ratio" className="input" inputMode="decimal" value={ratio} onChange={(e) => setRatio(e.target.value)} placeholder="Ex. 30" />
+          </label>
+        </div>
+        <div className="mute small">Les règles servent aux alertes du planning (durées maximales, repos) et aux taux des heures sup. L'objectif colore le Pilotage en vert ou en rouge : demandez à votre comptable le bon chiffre pour votre établissement.</div>
         <h3 style={{ marginTop: 6 }}>Horaires types</h3>
         <div className="mute small">Ils apparaissent comme boutons quand vous remplissez le planning.</div>
         {presets.map((p, i) => (

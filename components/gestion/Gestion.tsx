@@ -6,18 +6,19 @@ import { DemoBarManager, type DemoInfo } from '../Demo';
 import { Messages, useUnread } from '../Messages';
 import { Effectif } from './Effectif';
 import { Hours } from './Hours';
+import { Pilotage } from './Pilotage';
 import { Planning } from './Planning';
 import { Settings } from './Settings';
 import { Team, usePending } from './Team';
 
-const TABS = [['planning', 'Planning'], ['messages', 'Messages'], ['equipe', 'Équipe'], ['effectif', 'Effectif'], ['heures', 'Heures'], ['reglages', 'Réglages']] as const;
+const TABS = [['planning', 'Planning'], ['messages', 'Messages'], ['equipe', 'Équipe'], ['effectif', 'Effectif'], ['heures', 'Heures'], ['pilotage', 'Pilotage'], ['reglages', 'Réglages']] as const;
 type Tab = (typeof TABS)[number][0];
 const DOT = { marginLeft: 6, background: 'var(--minus)', color: '#fff', border: 0, minHeight: 20, padding: '0 7px' };
 
 export type Scope = { owner: boolean; name: string; label: string; housekeeping: boolean };
 
 export function Gestion({ orgName, demo, scope }: { orgName: string; demo?: DemoInfo | null; scope: Scope }) {
-  const tabs = TABS.filter(([k]) => (k !== 'reglages' || scope.owner) && (k !== 'effectif' || scope.housekeeping));
+  const tabs = TABS.filter(([k]) => ((k !== 'reglages' && k !== 'pilotage') || scope.owner) && (k !== 'effectif' || scope.housekeeping));
   const [tab, setTabState] = useState<Tab>('planning');
   const [start, setStart] = useState(mondayOf(today()));
   const unread = useUnread();
@@ -57,7 +58,8 @@ export function Gestion({ orgName, demo, scope }: { orgName: string; demo?: Demo
           {tab === 'messages' && <Messages split role="manager" />}
           {tab === 'equipe' && <Team />}
           {tab === 'effectif' && <Effectif start={start} setStart={setStart} goTeam={() => setTab('equipe')} />}
-          {tab === 'heures' && <Hours start={start} setStart={setStart} />}
+          {tab === 'heures' && <Hours start={start} setStart={setStart} owner={scope.owner} />}
+          {tab === 'pilotage' && <Pilotage start={start} setStart={setStart} goTeam={() => setTab('equipe')} />}
           {tab === 'reglages' && <Settings />}
         </div>
       </main>
