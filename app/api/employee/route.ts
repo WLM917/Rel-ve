@@ -1,5 +1,6 @@
 import { currentUser } from '@/lib/auth';
-import { q } from '@/lib/db';
+import { one, q } from '@/lib/db';
+import { counters, PERSON_COLS, type Person } from '@/lib/counter';
 import { sessionsFor } from '@/lib/hours';
 import { AuthError, fail, guard, ok, readBody, UserError } from '@/lib/http';
 import { vapidPublicKey } from '@/lib/push';
@@ -20,6 +21,11 @@ export const GET = guard(async (req) => {
   const start = mondayOf(isDate(p.get('start')) ? p.get('start')! : today());
   const view = p.get('view');
 
+  const myCounter = async () => {
+    const p = await one<Person>(`select ${PERSON_COLS} from users where id = $1`, [u.id]);
+    return p ? (await counters(u.org_id, [p])).get(u.id) : null;
+  };
+
   if (view === 'home') {
     const t = today();
     const [unseen, next, todays] = await Promise.all([
@@ -30,7 +36,7 @@ export const GET = guard(async (req) => {
           where user_id = $1 and p_on and day = $2 order by p_start`, [u.id, t]),
     ]);
     const s = (await sessionsFor(u.org_id, [u.id], t, 1)).get(u.id) || [];
-    return ok({ today: t, unseen, next: next[0] || null, todays, sessionsToday: s });
+    return ok({ today: t, unseen, next: next[0] || null, todays, sessionsToday: s, counter: await myCounter() });
   }
 
   if (view === 'week') {
@@ -47,6 +53,7 @@ export const GET = guard(async (req) => {
       start, label: weekLabel(start), sessions, total: sessions.reduce((a, s) => a + s.workMin, 0),
       state: weekState(start), weeklyHours: Number(u.weekly_hours),
       contractMin: contractMinutes(Number(u.weekly_hours), start, interim ? u.mission_start : null, interim ? u.mission_end : null),
+      counter: await myCounter(),
     });
   }
 

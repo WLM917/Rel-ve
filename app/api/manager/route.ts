@@ -1,5 +1,6 @@
 import { currentUser, isBoss, newToken, normPoste, uniquePin, type User } from '@/lib/auth';
 import { one, q, tx } from '@/lib/db';
+import { counters, PERSON_COLS, type Person } from '@/lib/counter';
 import { sessionsFor } from '@/lib/hours';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
 import { sendPush } from '@/lib/push';
@@ -156,8 +157,14 @@ async function hoursView(c: Ctx, start: string) {
     'select user_id, day, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on', [orgId, start, end]);
   const t = today();
   const sessions = await sessionsFor(orgId, null, start);
+  // Le compteur cumulé de toute l'équipe (pas seulement les présents cette semaine).
+  const people = (await q<Person & { name: string; poste: string }>(
+    `select ${PERSON_COLS}, name, poste from users where org_id = $1 and role = 'employee' and active order by name`, [orgId]))
+    .filter((p) => sees(c, p as any));
+  const cnt = await counters(orgId, people);
   return {
     start, label: weekLabel(start), state: weekState(start),
+    counters: people.map((p) => ({ id: p.id, name: p.name, poste: p.poste, contract: p.contract, ...cnt.get(p.id)! })),
     rows: employees.map((e: any) => {
       const mine = shifts.filter((s) => s.user_id === e.id);
       const plannedMin = mine.reduce((a, s) => a + shiftMinutes(s.d_start, s.d_end), 0);
@@ -414,6 +421,14 @@ export const POST = guard(async (req) => {
       });
       if (res.created) await q('update users set badge_pin = $1 where id = $2', [await uniquePin(org), res.userId]);
       return ok({ id: res.userId });
+    }
+
+    case 'counter-reset': {
+      const e = await employeeOf(c, b.id);
+      notOtherLead(c, e);
+      const from = mondayOf(today());
+      await q('update users set counter_from = $1 where id = $2', [from, e.id]);
+      return ok({ from });
     }
 
     case 'request-refuse': {

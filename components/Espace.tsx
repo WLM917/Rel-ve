@@ -1,4 +1,5 @@
 'use client';
+import { CounterCard } from './Counter';
 import { useCallback, useEffect, useState } from 'react';
 import { balance, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today, TONE } from '@/lib/util';
 import { api, Bell, logout, useAction, WeekNav } from './ui';
@@ -40,7 +41,7 @@ export function Espace({ me, demo, lead }: { me: Me; demo?: boolean; lead?: stri
         </a>
       )}
       <main>
-        {tab === 'accueil' && <Accueil me={me} goPlanning={() => go('planning')} goProfil={() => go('profil')} />}
+        {tab === 'accueil' && <Accueil me={me} goPlanning={() => go('planning')} goProfil={() => go('profil')} goHeures={() => go('heures')} />}
         {tab === 'planning' && <PlanningEmp me={me} start={start} setStart={setStart} />}
         {tab === 'messages' && <Messages role="employee" />}
         {tab === 'heures' && <HeuresEmp start={start} setStart={setStart} />}
@@ -75,7 +76,7 @@ function Mission({ me }: { me: Me }) {
   );
 }
 
-function Accueil({ me, goPlanning, goProfil }: any) {
+function Accueil({ me, goPlanning, goProfil, goHeures }: any) {
   const [d, setD] = useState<any>(null);
   const [push, setPush] = useState<string>('');
   const a = useAction();
@@ -112,6 +113,7 @@ function Accueil({ me, goPlanning, goProfil }: any) {
         <div><div className="mute small">Prochain service</div><b>{d.next ? `${longDay(d.next.day)}${d.next.label ? ` · ${d.next.label}` : ''}` : 'Rien de prévu pour l’instant'}</b></div>
         {d.next && <span style={{ font: '400 21px var(--title)', whiteSpace: 'nowrap' }}>{d.next.start} – {d.next.end}</span>}
       </button>
+      <CounterCard c={d.counter} onOpen={goHeures} />
       {push && push !== 'on' && (
         <div className="card line stack" style={{ gap: 8 }}>
           <b>Soyez prévenu quand votre planning change</b>
@@ -165,6 +167,8 @@ function HeuresEmp({ start, setStart }: any) {
   return (
     <>
       <h1>Mes heures</h1>
+      {d && <CounterCard c={d.counter} detail />}
+      <h2 style={{ font: '400 24px var(--title)', margin: '8px 0 0' }}>Semaine par semaine</h2>
       <WeekNav start={start} onChange={setStart} max={mondayOf(today())} />
       {!d ? <p className="mute">{a.err || 'Chargement…'}</p> : (
         <>

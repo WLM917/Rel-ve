@@ -47,6 +47,8 @@ export async function createDemo() {
     await c.query('update users set weekly_hours = 21 where id = $1', [ids['Chloé Martin']]);
     // Awa est la manager des étages (gouvernante) : elle fait le planning de son service.
     await c.query(`update users set is_lead = true, lead_postes = '{Étages}' where id = $1`, [ids['Awa Diallo']]);
+    // Le compteur d'heures de la démo démarre la semaine dernière (la première semaine badgée).
+    await c.query(`update users set counter_from = $1 where org_id = $2 and role = 'employee'`, [addDays(mondayOf(today()), -7), org]);
 
     // Deux semaines de planning déjà publiées (la précédente et celle en cours).
     const u: string[] = [], d: string[] = [], s: string[] = [], e: string[] = [], l: string[] = [];

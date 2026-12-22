@@ -114,3 +114,11 @@ export const KIND_LABEL: Record<string, string> = {
 export const foldText = (s: string) =>
   String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/œ/g, 'oe').replace(/æ/g, 'ae');
 export const orgSearchKey = (name: string, city: string, kind: string) => foldText(`${name} ${city} ${kind}`);
+
+/** Le compteur cumulé d'un employé : heures sup (vert), heures dues (rouge) ou à jour. */
+export function counterBadge(total: number) {
+  if (Math.abs(total) < 1) return { tone: 'zero', text: '0 h', label: 'À jour', long: 'Ni heures sup, ni heures dues.' };
+  return total > 0
+    ? { tone: 'plus', text: `+ ${fmtMin(total)}`, label: 'Heures sup', long: "Heures faites en plus du contrat, à récupérer ou à payer." }
+    : { tone: 'minus', text: `− ${fmtMin(-total)}`, label: 'Heures dues', long: "Heures en moins par rapport au contrat : l'employé les doit à l'établissement." };
+}
