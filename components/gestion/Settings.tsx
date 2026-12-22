@@ -23,8 +23,26 @@ export function Settings() {
 function Subscription({ org, people }: { org: any; people: number }) {
   const plan = planFor(people);
   const end = new Date(new Date(org.created_at).getTime() + TRIAL_DAYS * 864e5);
-  const inTrial = end.getTime() > Date.now();
+  const inTest = org.is_demo || end.getTime() > Date.now();
   const fmt = (d: Date) => d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
+  const left = Math.max(0, Math.ceil((end.getTime() - Date.now()) / 864e5));
+
+  // Pendant le test, on ne pousse aucune formule : l'établissement essaie tout, sans carte bancaire.
+  if (inTest) {
+    return (
+      <div className="card stack" style={{ border: '1px solid var(--gold)' }}>
+        <div className="row between">
+          <h3>Période de test</h3>
+          <span className="pill gold">{org.is_demo ? 'Démo' : `${left} jour${left > 1 ? 's' : ''} restant${left > 1 ? 's' : ''}`}</span>
+        </div>
+        <div className="soft">{org.is_demo
+          ? "Ceci est la démo : rien n'est facturé."
+          : `Tout est gratuit et sans limite jusqu'au ${fmt(end)}. Ajoutez toute votre équipe et utilisez l'appli comme en vrai : aucune carte bancaire n'est demandée.`}</div>
+        <div className="mute small">À la fin du test, si l'appli vous convient, vous choisirez votre formule. Sinon, rien ne vous sera facturé. <a href="/#tarifs" target="_blank" rel="noopener">Voir les tarifs</a></div>
+      </div>
+    );
+  }
+
   return (
     <div className="card stack">
       <h3>Mon abonnement</h3>
@@ -35,9 +53,7 @@ function Subscription({ org, people }: { org: any; people: number }) {
         </div>
         <b style={{ fontSize: 22 }}>{plan.price === null ? 'Sur devis' : `${plan.price} € / mois`}</b>
       </div>
-      <div className="soft small">{org.is_demo
-        ? "Ceci est la démo : rien n'est facturé."
-        : inTrial ? `Essai gratuit jusqu'au ${fmt(end)}. Le paiement en ligne arrive bientôt : rien ne vous sera prélevé sans votre accord.` : "Votre essai gratuit est terminé. Le paiement en ligne arrive bientôt : nous vous contacterons."}</div>
+      <div className="soft small">Votre période de test est terminée. Le paiement en ligne arrive bientôt : nous vous contacterons, et rien ne sera prélevé sans votre accord.</div>
       <div className="grid2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8 }}>
         {PLANS.map((p) => (
           <div key={p.id} className="card line" style={{ padding: '10px 12px', borderColor: p.id === plan.id ? 'var(--gold)' : undefined }}>
