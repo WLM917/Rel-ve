@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { splitText } from '@/lib/rules';
+import { AlertLine } from './Planning';
 import { balance, counterBadge, dayMonth, fmtMin, today, TONE } from '@/lib/util';
 import { api, useAction, WeekNav } from '../ui';
 
@@ -25,6 +26,7 @@ export function Hours({ start, setStart, owner }: { start: string; setStart: (s:
         <WeekNav start={start} onChange={setStart} />
       </div>
       <Counters rows={d.counters || []} reload={load} />
+      <RealChecks list={d.realAlerts || []} />
       <h2 style={{ font: '400 26px var(--title)', color: 'var(--gold2)', margin: '6px 0 -6px' }}>Semaine {d.label}</h2>
       <div className="card scroll" style={{ padding: '8px 12px' }}>
         <table className="tbl" style={{ minWidth: 520 }}>
@@ -130,6 +132,19 @@ function PayExport({ convention }: { convention: string }) {
         <a className="btn gold" href={`/api/manager/export?month=${month}`} download>Télécharger le fichier</a>
       </div>
       <div className="mute small">Les heures sup se comptent par semaine : une semaine est rattachée au mois où elle se termine. À faire valider par votre comptable.</div>
+    </div>
+  );
+}
+
+/** Ce que la badgeuse montre vraiment : pauses, repos entre deux journées, durée du jour. */
+function RealChecks({ list }: { list: any[] }) {
+  return (
+    <div className="card stack" style={{ gap: 8, border: `1px solid ${list.length ? 'var(--minus)' : 'var(--line2)'}` }}>
+      <h3>Pauses et repos vérifiés avec la badgeuse</h3>
+      {list.length === 0
+        ? <div className="soft small" style={{ color: 'var(--plus)' }}>Rien à signaler cette semaine : pauses de 20 min prises à temps, 11 h de repos entre deux journées, durées maximales respectées.</div>
+        : list.map((x, i) => <AlertLine key={i} x={x} />)}
+      <div className="mute small">Pour que la pause soit vue, l'employé appuie sur « Début de pause » puis « Fin de pause » sur la badgeuse.</div>
     </div>
   );
 }

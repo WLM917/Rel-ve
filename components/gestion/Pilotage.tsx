@@ -37,6 +37,8 @@ export function Pilotage({ start, setStart, goTeam }: { start: string; setStart:
         <WeekNav start={start} onChange={setStart} />
       </div>
 
+      <Guide d={d} />
+
       {d.missing.length > 0 && (
         <div className="card line row between">
           <div className="soft small">Coût horaire pas encore renseigné pour : <b>{d.missing.join(', ')}</b>. Leurs heures ne sont pas comptées dans les coûts.</div>
@@ -136,5 +138,43 @@ function Money({ day, field, value, other, reload }: any) {
         placeholder="€" style={{ width: 96 }} />
       {state && <div className="small err">{state}</div>}
     </span>
+  );
+}
+
+/** Le mode d'emploi de la page, avec un exemple pris dans les vrais chiffres de la semaine. */
+function Guide({ d }: { d: any }) {
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem('releve:guide-pilotage') !== 'closed'; } catch { return true; } });
+  const toggle = () => { const v = !open; setOpen(v); try { localStorage.setItem('releve:guide-pilotage', v ? 'open' : 'closed'); } catch { /* rien */ } };
+  const ex = d.rows.find((r: any) => r.forecast && r.plannedCost) || null;
+  const ratio = ex ? (ex.plannedCost / ex.forecast) * 100 : null;
+  const step = (n: number, title: string, body: React.ReactNode) => (
+    <div className="row" style={{ alignItems: 'flex-start', gap: 12 }}>
+      <span className="pill gold" style={{ minWidth: 30, justifyContent: 'center' }}>{n}</span>
+      <div style={{ flex: 1 }}><b>{title}</b><div className="soft small" style={{ marginTop: 2 }}>{body}</div></div>
+    </div>
+  );
+  return (
+    <div className="card stack" style={{ gap: 12, border: '1px solid var(--gold)' }}>
+      <button type="button" onClick={toggle} aria-expanded={open} className="row between"
+        style={{ background: 'none', border: 0, color: 'inherit', font: 'inherit', padding: 0, cursor: 'pointer', textAlign: 'left' }}>
+        <b style={{ color: 'var(--gold2)' }}>Comment lire cette page (2 minutes)</b>
+        <span className="mute small">{open ? 'Masquer' : 'Afficher'}</span>
+      </button>
+      {open && (
+        <>
+          {step(1, 'Le coût horaire de chaque personne', <>Dans <b>Équipe → Modifier</b>, la case « coût horaire chargé » : ce que vous coûte 1 heure de la personne, charges patronales comprises. Votre comptable vous le donne. C'est la base de tous les calculs.</>)}
+          {step(2, 'Les heures prévues et le coût prévu', <>Relève prend le planning de chaque jour et multiplie les heures de chacun par son coût horaire. Exemple : 8 h × 15 € + 8 h × 30 € = <b>360 €</b> de salaires pour la journée.</>)}
+          {step(3, "Le chiffre d'affaires (CA)", <>Tapez dans les cases le <b>CA prévu</b> (ce que vous pensez encaisser, hors taxes) et, une fois la journée passée, le <b>CA réel</b> (le vrai chiffre de la caisse, hors taxes).</>)}
+          {step(4, 'Le ratio masse salariale / CA', <>
+            C'est la part de chaque euro encaissé qui part en salaires : coût du personnel ÷ CA × 100.
+            {ex ? <> Exemple de votre semaine : <b>{Math.round(ex.plannedCost)} €</b> de salaires pour <b>{Math.round(ex.forecast)} €</b> de CA → <b>{ratio!.toFixed(1).replace('.', ',')} %</b>. Sur 100 € encaissés, {ratio!.toFixed(0)} € paient l'équipe.</> : <> Exemple : 900 € de salaires pour 3 000 € de CA → 30 % : sur 100 € encaissés, 30 € paient l'équipe.</>}
+            {' '}Plus il est bas, plus l'établissement garde de marge. En vert sous votre objectif (Réglages), en rouge au-dessus.
+          </>)}
+          {step(5, 'Le CA par heure travaillée (productivité)', <>CA ÷ nombre d'heures travaillées. Exemple : 3 000 € avec 60 h de travail → <b>50 € par heure</b>. S'il baisse, il y a trop de monde pour l'activité du jour.</>)}
+          {step(6, 'Prévu ou réel', <>À gauche, le <b>prévu</b> (le planning et le CA prévu) pour préparer la semaine. À droite, le <b>réel</b> (les heures badgées et le CA de la caisse) pour vérifier après coup. Le réel ne compte que les jours où vous avez tapé le CA réel.</>)}
+          {step(7, 'Encadrement en même temps', <>Quand deux cadres (directeur, chef de cuisine, managers…) travaillent sur les mêmes heures, Relève l'affiche avec ce que ça coûte. C'est souvent là qu'on peut gagner de l'argent : décaler un des deux, ou le remplacer par un chef de partie ou un adjoint.</>)}
+        </>
+      )}
+    </div>
   );
 }

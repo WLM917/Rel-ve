@@ -2,7 +2,8 @@ import { currentUser, isBoss, newToken, normPoste, uniquePin, type User } from '
 import { one, q, tx } from '@/lib/db';
 import { counters, PERSON_COLS, type Person } from '@/lib/counter';
 import { sessionsFor } from '@/lib/hours';
-import { asConvention, checkWeek, CONVENTIONS, splitWeek } from '@/lib/rules';
+import { asConvention, checkReal, checkWeek, CONVENTIONS, holidayOf, splitWeek } from '@/lib/rules';
+import { activityOf, splitPostes } from '@/lib/activity';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
 import { sendPush } from '@/lib/push';
 import {
@@ -20,8 +21,11 @@ async function manager(): Promise<Ctx> {
   const owner = u.role === 'manager';
   const postes = owner ? [] : (u.lead_postes || []).map(normPoste).filter(Boolean);
   const all = owner || postes.length === 0;
-  const o = await one<{ housekeeping_poste: string }>('select housekeeping_poste from orgs where id = $1', [u.org_id]);
-  return { u, org: u.org_id, owner, all, postes, housekeeping: all || postes.includes(normPoste(o?.housekeeping_poste)) };
+  const o = await one<{ housekeeping_poste: string; kind: string; floor_postes: string; kitchen_postes: string }>(
+    'select housekeeping_poste, kind, floor_postes, kitchen_postes from orgs where id = $1', [u.org_id]);
+  // Hôtel : l'effectif concerne les étages. Restaurant, café, commerce : la salle et la cuisine.
+  const effPostes = activityOf(o?.kind).mode === 'rooms' ? [o?.housekeeping_poste] : [...splitPostes(o?.floor_postes), ...splitPostes(o?.kitchen_postes)];
+  return { u, org: u.org_id, owner, all, postes, housekeeping: all || effPostes.some((p) => postes.includes(normPoste(p))) };
 }
 
 const sees = (c: Ctx, p: { id: string; poste: string }) => c.all || p.id === c.u.id || c.postes.includes(normPoste(p.poste));
@@ -65,7 +69,7 @@ const isDirty = (s: Shift) =>
 
 function activeEmployees(orgId: string, start: string, end: string) {
   return q(
-    `select id, name, poste, contract, mission_start, mission_end, weekly_hours
+    `select id, name, poste, contract, mission_start, mission_end, weekly_hours, minor
        from users
       where org_id = $1 and role = 'employee' and active
         and not (contract = 'interim' and (mission_end < $2 or mission_start > $3))
@@ -100,8 +104,24 @@ async function weekView(c: Ctx, start: string) {
     seen: { total: seenRows.length, count: seenRows.filter((r) => r.seen).length, unseen: seenRows.filter((r) => !r.seen).map((r) => r.name) },
     presets: org?.presets || [],
     convention: asConvention(org?.convention),
-    alerts: checkWeek(start, employees as any, shifts.filter((s) => s.d_on && s.d_start && s.d_end) as any, asConvention(org?.convention)),
+    alerts: checkWeek(start, employees as any, shifts.filter((s) => s.d_on && s.d_start && s.d_end) as any, asConvention(org?.convention), await history(orgId, start)),
+    holidays: weekDays(start).map((day) => holidayOf(day)),
   };
+}
+
+/** Minutes publiées par personne sur les 11 semaines précédentes (pour la moyenne sur 12 semaines). */
+async function history(orgId: string, start: string) {
+  const from = addDays(start, -77);
+  const rows = await q<{ user_id: string; day: string; p_start: string; p_end: string }>(
+    'select user_id, day, p_start, p_end from shifts where org_id = $1 and p_on and day between $2 and $3', [orgId, from, addDays(start, -1)]);
+  const res = new Map<string, number[]>();
+  for (const r of rows) {
+    const w = Math.floor((Date.parse(r.day) - Date.parse(from)) / (7 * 864e5));
+    const arr = res.get(r.user_id) || Array(11).fill(0);
+    arr[w] += shiftMinutes(r.p_start, r.p_end);
+    res.set(r.user_id, arr);
+  }
+  return res;
 }
 
 // Encadrement : managers nommés, et les postes de direction / chef de cuisine / manager.
@@ -188,37 +208,62 @@ async function peopleCount(orgId: string) {
 async function team(c: Ctx) {
   const rows = await q<any>(
     `select id, name, poste, contract, mission_start, mission_end, weekly_hours, badge_pin, invite_token,
-            (password_hash is not null) as activated, is_lead, lead_postes, hourly_cost
+            (password_hash is not null) as activated, is_lead, lead_postes, hourly_cost, minor, hire_date, dpae_at, dpae_ref, onboarding,
+            (select count(*)::int from documents d where d.user_id = users.id) as docs,
+            (select status from contracts k where k.user_id = users.id and k.status <> 'cancelled' order by k.created_at desc limit 1) as contract_status
        from users where org_id = $1 and role = 'employee' and active order by name`, [c.org]);
-  // Le coût horaire est une donnée de paie : seule la direction le voit.
-  return rows.filter((r) => sees(c, r)).map((r) => (c.owner ? r : { ...r, hourly_cost: undefined }));
+  // Le coût horaire et le dossier d'embauche sont réservés à la direction.
+  return rows.filter((r) => sees(c, r)).map((r) => (c.owner ? r : { ...r, hourly_cost: undefined, dpae_at: undefined, dpae_ref: undefined, onboarding: undefined, docs: undefined, contract_status: undefined }));
 }
 
 async function effectifView(orgId: string, start: string) {
   const end = addDays(start, 6);
   const org = await one<any>(
-    'select name, min_depart, min_recouche, work_minutes, housekeeping_poste from orgs where id = $1', [orgId]);
-  const occ = await q<{ day: string; departs: number; recouches: number }>(
-    'select day, departs, recouches from occupancy where org_id = $1 and day between $2 and $3', [orgId, start, end]);
-  const planned = await q<{ day: string; name: string }>(
-    `select distinct s.day, u.name from shifts s join users u on u.id = s.user_id
-      where s.org_id = $1 and s.day between $2 and $3 and s.d_on and u.active
-        and lower(trim(u.poste)) = lower(trim($4))`, [orgId, start, end, org.housekeeping_poste]);
+    `select name, kind, min_depart, min_recouche, work_minutes, housekeeping_poste, covers_per_server, covers_per_cook, floor_postes, kitchen_postes
+       from orgs where id = $1`, [orgId]);
+  const act = activityOf(org.kind);
+  const occ = await q<{ day: string; departs: number; recouches: number; covers: number }>(
+    'select day, departs, recouches, covers from occupancy where org_id = $1 and day between $2 and $3', [orgId, start, end]);
+  const plannedRows = await q<{ day: string; name: string; poste: string }>(
+    `select distinct s.day, u.name, u.poste from shifts s join users u on u.id = s.user_id
+      where s.org_id = $1 and s.day between $2 and $3 and s.d_on and u.active`, [orgId, start, end]);
   const interims = await q(
     `select name, poste, mission_start, mission_end from users
       where org_id = $1 and role = 'employee' and active and contract = 'interim' and mission_end >= $2
       order by mission_start`, [orgId, start]);
+  const inList = (poste: string, list: string[]) => list.some((x) => normPoste(x) === normPoste(poste));
+  const first = (n: string) => n.split(' ')[0];
+
+  if (act.mode === 'rooms') {
+    const days = weekDays(start).map((day) => {
+      const o = occ.find((x) => x.day === day);
+      const departs = o?.departs ?? 0, recouches = o?.recouches ?? 0;
+      const minutes = departs * org.min_depart + recouches * org.min_recouche;
+      const raw = minutes / org.work_minutes;
+      const need = minutes ? Math.ceil(raw - 1e-9) : 0;
+      const names = plannedRows.filter((p) => p.day === day && inList(p.poste, [org.housekeeping_poste])).map((p) => first(p.name));
+      return { day, departs, recouches, minutes, raw, need, planned: names.length, names, gap: Math.max(0, need - names.length) };
+    });
+    const gap = days.reduce((a, d) => a + d.gap, 0);
+    return { mode: 'rooms', activity: act, start, label: weekLabel(start), org, days, gap, interimsNeeded: Math.ceil(gap / 5), interims, filled: occ.length > 0 };
+  }
+
+  // Restaurant, café, bar, commerce… : à partir des couverts (ou clients) prévus.
+  const floor = splitPostes(org.floor_postes), kitchen = splitPostes(org.kitchen_postes);
   const days = weekDays(start).map((day) => {
-    const o = occ.find((x) => x.day === day);
-    const departs = o?.departs ?? 0, recouches = o?.recouches ?? 0;
-    const minutes = departs * org.min_depart + recouches * org.min_recouche;
-    const raw = minutes / org.work_minutes;
-    const need = minutes ? Math.ceil(raw - 1e-9) : 0;
-    const names = planned.filter((p) => p.day === day).map((p) => p.name.split(' ')[0]);
-    return { day, departs, recouches, minutes, raw, need, planned: names.length, names, gap: Math.max(0, need - names.length) };
+    const covers = occ.find((x) => x.day === day)?.covers ?? 0;
+    const needFloor = covers ? Math.ceil(covers / org.covers_per_server - 1e-9) : 0;
+    const needKitchen = covers && kitchen.length ? Math.ceil(covers / org.covers_per_cook - 1e-9) : 0;
+    const f = plannedRows.filter((p) => p.day === day && inList(p.poste, floor)).map((p) => first(p.name));
+    const k = plannedRows.filter((p) => p.day === day && inList(p.poste, kitchen)).map((p) => first(p.name));
+    return {
+      day, covers, needFloor, needKitchen, floorNames: f, kitchenNames: k,
+      gapFloor: Math.max(0, needFloor - f.length), gapKitchen: Math.max(0, needKitchen - k.length),
+      need: needFloor + needKitchen, planned: f.length + k.length, gap: Math.max(0, needFloor - f.length) + Math.max(0, needKitchen - k.length),
+    };
   });
   const gap = days.reduce((a, d) => a + d.gap, 0);
-  return { start, label: weekLabel(start), org, days, gap, interimsNeeded: Math.ceil(gap / 5), interims, filled: occ.length > 0 };
+  return { mode: 'covers', activity: act, start, label: weekLabel(start), org: { ...org, floor, kitchen }, days, gap, interimsNeeded: Math.ceil(gap / 5), interims, filled: occ.some((o) => o.covers > 0) };
 }
 
 async function hoursView(c: Ctx, start: string) {
@@ -235,8 +280,10 @@ async function hoursView(c: Ctx, start: string) {
     .filter((p) => sees(c, p as any));
   const cnt = await counters(orgId, people);
   const conv = asConvention((await one<{ convention: string }>('select convention from orgs where id = $1', [orgId]))?.convention);
+  const realPeople = employees.map((e: any) => ({ id: e.id, name: e.name, poste: e.poste, minor: e.minor }));
   return {
     convention: conv,
+    realAlerts: checkReal(realPeople, sessions as any, conv),
     start, label: weekLabel(start), state: weekState(start),
     counters: people.map((p) => ({ id: p.id, name: p.name, poste: p.poste, contract: p.contract, ...cnt.get(p.id)! })),
     rows: employees.map((e: any) => {
@@ -274,7 +321,7 @@ export const GET = guard(async (req) => {
     case 'settings':
       ownerOnly(c);
       return ok({
-        org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo, convention, ratio_target from orgs where id = $1', [c.org]),
+        org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo, convention, ratio_target, legal from orgs where id = $1', [c.org]),
         conventions: CONVENTIONS,
         people: await peopleCount(c.org),
       });
@@ -435,6 +482,7 @@ export const POST = guard(async (req) => {
         await q('update users set is_lead = true, lead_postes = $1 where id = $2', [l.postes, (e as any).id]);
       }
       if (c.owner && 'hourlyCost' in b) await q('update users set hourly_cost = $1 where id = $2', [costOf(b.hourlyCost), (e as any).id]);
+      await q('update users set minor = $1, hire_date = $2 where id = $3', [b.minor === true, isDate(b.hireDate) ? b.hireDate : null, (e as any).id]);
       return ok({ id: (e as any).id });
     }
 
@@ -448,6 +496,8 @@ export const POST = guard(async (req) => {
         await q('update users set is_lead = $1, lead_postes = $2 where id = $3', [l.lead, l.postes, e.id]);
       }
       if (c.owner && 'hourlyCost' in b) await q('update users set hourly_cost = $1 where id = $2', [costOf(b.hourlyCost), e.id]);
+      if ('minor' in b) await q('update users set minor = $1 where id = $2', [b.minor === true, e.id]);
+      if ('hireDate' in b) await q('update users set hire_date = $1 where id = $2', [isDate(b.hireDate) ? b.hireDate : null, e.id]);
       await q(
         `update users set name = $1, poste = $2, contract = $3, mission_start = $4, mission_end = $5, weekly_hours = $6 where id = $7`,
         [f.name, f.poste, f.contract, f.ms, f.me, f.weekly, e.id]);
@@ -545,6 +595,14 @@ export const POST = guard(async (req) => {
     case 'occupancy': {
       housekeepingOnly(c);
       if (!isDate(b.day)) throw new UserError('Jour invalide.');
+      if ('covers' in b) {
+        const cv = Math.round(Number(b.covers) || 0);
+        if (cv < 0 || cv > 20000) throw new UserError('Nombre de couverts invalide.');
+        await q(
+          `insert into occupancy(org_id, day, covers) values ($1, $2, $3)
+           on conflict (org_id, day) do update set covers = excluded.covers`, [org, b.day, cv]);
+        return ok();
+      }
       const dep = Math.round(Number(b.departs) || 0), rec = Math.round(Number(b.recouches) || 0);
       if (dep < 0 || rec < 0 || dep > 3000 || rec > 3000) throw new UserError('Nombre de chambres invalide.');
       await q(
@@ -575,8 +633,24 @@ export const POST = guard(async (req) => {
       return ok();
     }
 
+    case 'legal': {
+      ownerOnly(c);
+      const L = b.legal && typeof b.legal === 'object' ? b.legal : {};
+      const legal = { company: str(L.company, 120), siret: str(L.siret, 20).replace(/\s/g, ''), address: str(L.address, 200), naf: str(L.naf, 10).toUpperCase(), retraite: str(L.retraite, 120), prevoyance: str(L.prevoyance, 120), signer: str(L.signer, 80) };
+      if (legal.siret && !/^\d{14}$/.test(legal.siret)) throw new UserError('Le SIRET doit contenir 14 chiffres.');
+      await q('update orgs set legal = $1 where id = $2', [legal, org]);
+      return ok();
+    }
+
     case 'effectif-settings': {
       housekeepingOnly(c);
+      if (b.mode === 'covers') {
+        const cs = Math.round(Number(b.coversPerServer)), ck = Math.round(Number(b.coversPerCook));
+        if (!(cs >= 1 && cs <= 500 && ck >= 1 && ck <= 500)) throw new UserError('Les couverts par personne doivent être entre 1 et 500.');
+        await q('update orgs set covers_per_server = $1, covers_per_cook = $2, floor_postes = $3, kitchen_postes = $4 where id = $5',
+          [cs, ck, str(b.floorPostes, 120) || 'Salle', str(b.kitchenPostes, 120), org]);
+        return ok();
+      }
       const hk = str(b.housekeepingPoste, 40) || 'Étages';
       const md = Math.round(Number(b.minDepart)), mr = Math.round(Number(b.minRecouche)), wm = Math.round(Number(b.workMinutes));
       if (!(md >= 5 && md <= 180 && mr >= 5 && mr <= 180)) throw new UserError('Les minutes par chambre doivent être entre 5 et 180.');

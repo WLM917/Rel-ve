@@ -2,7 +2,7 @@ import { currentUser } from '@/lib/auth';
 import { one, q } from '@/lib/db';
 import { counters, PERSON_COLS, type Person } from '@/lib/counter';
 import { sessionsFor } from '@/lib/hours';
-import { asConvention, splitWeek } from '@/lib/rules';
+import { asConvention, checkReal, splitWeek } from '@/lib/rules';
 import { AuthError, fail, guard, ok, readBody, UserError } from '@/lib/http';
 import { vapidPublicKey } from '@/lib/push';
 import { addDays, contractMinutes, isDate, mondayOf, today, weekDays, weekLabel, weekState } from '@/lib/util';
@@ -29,15 +29,16 @@ export const GET = guard(async (req) => {
 
   if (view === 'home') {
     const t = today();
-    const [unseen, next, todays] = await Promise.all([
+    const [unseen, next, todays, toSign] = await Promise.all([
       q('select id, title, body, created_at from notifications where user_id = $1 and seen_at is null order by created_at desc limit 10', [u.id]),
       q(`select day, p_start as start, p_end as "end", p_label as label from shifts
           where user_id = $1 and p_on and day > $2 order by day, p_start limit 1`, [u.id, t]),
       q(`select day, p_start as start, p_end as "end", p_label as label from shifts
           where user_id = $1 and p_on and day = $2 order by p_start`, [u.id, t]),
+      q("select id, title from contracts where user_id = $1 and status = 'sent' order by sent_at desc limit 1", [u.id]),
     ]);
     const s = (await sessionsFor(u.org_id, [u.id], t, 1)).get(u.id) || [];
-    return ok({ today: t, unseen, next: next[0] || null, todays, sessionsToday: s, counter: await myCounter() });
+    return ok({ today: t, unseen, next: next[0] || null, todays, sessionsToday: s, counter: await myCounter(), toSign: toSign[0] || null });
   }
 
   if (view === 'week') {
@@ -57,6 +58,7 @@ export const GET = guard(async (req) => {
       start, label: weekLabel(start), sessions, total,
       state: weekState(start), weeklyHours: Number(u.weekly_hours), contractMin,
       split: splitWeek(total, contractMin, Number(u.weekly_hours), conv),
+      realAlerts: checkReal([{ id: u.id, name: u.name, poste: u.poste, minor: (await one<{ minor: boolean }>('select minor from users where id = $1', [u.id]))?.minor }], new Map([[u.id, sessions as any]]), conv),
       counter: await myCounter(),
     });
   }

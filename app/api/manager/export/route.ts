@@ -1,7 +1,7 @@
 import { currentUser } from '@/lib/auth';
 import { one, q } from '@/lib/db';
 import { sessionsFor } from '@/lib/hours';
-import { asConvention, splitWeek } from '@/lib/rules';
+import { asConvention, holidayOf, nightMinutes, splitWeek } from '@/lib/rules';
 import { addDays, contractMinutes, mondayOf, parisParts, shiftMinutes, today } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
@@ -42,6 +42,7 @@ export async function GET(req: Request) {
   const rates = conv === 'hcr' ? [10, 20, 50] : [25, 50];
   const head = ['Nom', 'Poste', 'Contrat (h/semaine)', 'Heures prévues au planning', 'Heures badgées',
     ...rates.map((r) => `Heures sup +${r} %`), 'Heures complémentaires (temps partiel)', 'Heures dues',
+    'Heures de nuit (22 h – 7 h)', ...(conv === 'hcr' ? ['Repos compensateur de nuit (1 %)'] : []), 'Heures un jour férié', 'Heures le 1er mai',
     'Semaines sans pointage', 'Fins de service non badgées'];
   const lines = [head.map(cell).join(';')];
 
@@ -63,9 +64,18 @@ export async function GET(req: Request) {
       owed += sp.owed;
     }
     const plannedMin = planned.filter((s) => s.user_id === p.id).reduce((a, s) => a + shiftMinutes(s.p_start, s.p_end), 0);
+    // Heures de nuit : la part du service passée entre 22 h et 7 h, pauses retirées au prorata.
+    const night = inMonth.filter((s) => s.end).reduce((a, s) => {
+      const span = s.workMin + s.pauseMin;
+      return a + (span ? nightMinutes(s.start, s.end!) * (s.workMin / span) : 0);
+    }, 0);
+    const holiday = inMonth.filter((s) => holidayOf(s.day)).reduce((a, s) => a + s.workMin, 0);
+    const mayDay = inMonth.filter((s) => s.day.slice(5) === '05-01').reduce((a, s) => a + s.workMin, 0);
     lines.push([
       p.name, p.poste || '', String(Number(p.weekly_hours)).replace('.', ','), dec(plannedMin), dec(inMonth.reduce((a, s) => a + s.workMin, 0)),
-      ...rates.map((r) => dec(over.get(r) || 0)), dec(complementary), dec(owed), skipped, inMonth.filter((s) => s.missingEnd).length,
+      ...rates.map((r) => dec(over.get(r) || 0)), dec(complementary), dec(owed),
+      dec(night), ...(conv === 'hcr' ? [dec(night * 0.01)] : []), dec(holiday), dec(mayDay),
+      skipped, inMonth.filter((s) => s.missingEnd).length,
     ].map(cell).join(';'));
   }
 

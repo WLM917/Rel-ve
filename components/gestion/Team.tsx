@@ -3,8 +3,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { dayMonth, today } from '@/lib/util';
 import { ROLES } from '@/lib/roles';
 import { api, CopyButton, useAction } from '../ui';
+import { Dossier } from './Dossier';
 
-const POSTES = ['Réception', 'Étages', 'Restaurant', 'Cuisine', 'Bar', 'Plonge', 'Maintenance'];
+const POSTES = ['Salle', 'Runner', 'Bar', 'Cuisine', 'Plonge', 'Réception', 'Étages', 'Restaurant', 'Vente', 'Maintenance'];
 const blank = { name: '', poste: '', contract: 'salarie', missionStart: today(), missionEnd: '', weeklyHours: 35 };
 
 export function usePending() {
@@ -61,7 +62,7 @@ function Request({ r, free, reload, only }: any) {
       </label>
       {linkTo === 'new' && (
         <div className="grid2">
-          <label className="field" htmlFor={`${id}-p`}>Poste<input id={`${id}-p`} className="input" list="postes-rq" value={poste} onChange={(e) => setPoste(e.target.value)} maxLength={40} placeholder="Réception, Étages…" /></label>
+          <label className="field" htmlFor={`${id}-p`}>Poste<input id={`${id}-p`} className="input" list="postes-rq" value={poste} onChange={(e) => setPoste(e.target.value)} maxLength={40} placeholder="Salle, Cuisine, Réception…" /></label>
           <label className="field" htmlFor={`${id}-h`}>Heures par semaine<input id={`${id}-h`} className="input" type="number" min={0} max={60} step={0.5} value={hours} onChange={(e) => setHours(Number(e.target.value))} /></label>
         </div>
       )}
@@ -147,12 +148,13 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
   const self = p.id === ctx.me.id;
   const [edit, setEdit] = useState(false);
   const [confirm, setConfirm] = useState<'' | 'reset' | 'remove'>('');
+  const [dossier, setDossier] = useState(false);
   const a = useAction();
   const link = p.invite_token ? `${origin}/invitation/${p.invite_token}` : '';
   if (edit) {
     return (
       <PersonForm ctx={ctx} title={`Modifier ${p.name}`} onCancel={() => setEdit(false)}
-        initial={{ name: p.name, poste: p.poste, contract: p.contract, missionStart: p.mission_start || today(), missionEnd: p.mission_end || '', weeklyHours: Number(p.weekly_hours), lead: !!p.is_lead, leadPostes: p.lead_postes || [], hourlyCost: p.hourly_cost == null ? '' : String(p.hourly_cost).replace('.', ',') }}
+        initial={{ name: p.name, poste: p.poste, contract: p.contract, missionStart: p.mission_start || today(), missionEnd: p.mission_end || '', weeklyHours: Number(p.weekly_hours), lead: !!p.is_lead, leadPostes: p.lead_postes || [], hourlyCost: p.hourly_cost == null ? '' : String(p.hourly_cost).replace('.', ','), minor: !!p.minor, hireDate: p.hire_date || '' }}
         onSave={async (f: any) => { await api('/api/manager', { action: 'employee-update', id: p.id, ...f }); setEdit(false); await reload(); }} />
     );
   }
@@ -160,7 +162,7 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
   return (
     <div className={`card stack${fresh ? ' line' : ''}`} style={{ gap: 10, borderColor: fresh ? 'var(--gold)' : undefined }}>
       <div className="row between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-        <div><h3>{p.name}</h3><div className="mute small">{p.poste || 'Poste non indiqué'} · {Number(p.weekly_hours)} h par semaine</div></div>
+        <div><h3>{p.name}</h3><div className="mute small">{p.poste || 'Poste non indiqué'} · {String(Number(p.weekly_hours)).replace('.', ',')} h par semaine{p.minor ? ' · moins de 18 ans' : ''}</div></div>
         <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
           {p.is_lead && <span className="pill gold">Manager</span>}
           {p.contract === 'interim' ? <span className="pill gold">Intérim</span> : <span className="pill">Salarié</span>}
@@ -168,6 +170,8 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
       </div>
       {p.is_lead && <div className="soft small">Gère : {leadLabel(p)}</div>}
       {p.contract === 'interim' && <div className="soft small">Mission du {dayMonth(p.mission_start)} au {dayMonth(p.mission_end)}</div>}
+      {ctx.me.owner && <DossierLine p={p} open={() => setDossier(true)} />}
+      {dossier && <Dossier userId={p.id} onClose={() => { setDossier(false); reload(); }} />}
       <div className="row between">
         <span className="soft">Code badgeuse</span>
         <b style={{ font: '400 24px var(--title)', letterSpacing: 4, color: 'var(--gold2)' }}>{p.badge_pin}</b>
@@ -208,6 +212,28 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
   );
 }
 
+// Où en est le dossier d'embauche, en un coup d'œil (direction uniquement).
+function DossierLine({ p, open }: any) {
+  const t = today();
+  const dpae = p.contract === 'interim' ? null
+    : p.dpae_at ? { text: 'DPAE faite', tone: 'var(--plus)' }
+    : p.hire_date ? (p.hire_date < t ? { text: 'DPAE en retard', tone: 'var(--minus)' } : { text: p.hire_date === t ? 'DPAE à faire aujourd’hui' : `DPAE à faire avant le ${dayMonth(p.hire_date)}`, tone: 'var(--gold2)' })
+    : null;
+  const ct = p.contract_status === 'signed' ? { text: 'Contrat signé', tone: 'var(--plus)' }
+    : p.contract_status === 'sent' ? { text: 'Contrat à signer par le salarié', tone: 'var(--gold2)' }
+    : p.contract_status === 'draft' ? { text: 'Contrat en brouillon', tone: 'var(--soft)' } : null;
+  return (
+    <div className="row between" style={{ borderTop: '1px solid #2b2519', paddingTop: 8 }}>
+      <div className="small" style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 12px' }}>
+        {dpae && <span style={{ color: dpae.tone }}>{dpae.text}</span>}
+        {ct && <span style={{ color: ct.tone }}>{ct.text}</span>}
+        <span className="mute">{p.docs ? `${p.docs} document${p.docs > 1 ? 's' : ''}` : 'Aucun document'}</span>
+      </div>
+      <button className="btn small gold" onClick={open}>Dossier</button>
+    </div>
+  );
+}
+
 function PersonForm({ ctx, initial, title, onSave, onCancel }: any) {
   const [f, setF] = useState({ lead: false, leadPostes: [], ...initial });
   const owner = ctx?.me?.owner;
@@ -238,6 +264,15 @@ function PersonForm({ ctx, initial, title, onSave, onCancel }: any) {
         </div>
       )}
       {f.contract === 'interim' && <div className="mute small">Son planning s'affiche jusqu'au dernier jour de mission, puis son accès se ferme tout seul.</div>}
+      <div className="grid2">
+        <label className="field" htmlFor={id('hire')}>Date d'embauche (premier jour)
+          <input id={id('hire')} className="input" type="date" value={f.hireDate || ''} onChange={set('hireDate')} />
+        </label>
+        <label className="row" htmlFor={id('minor')} style={{ gap: 10, alignSelf: 'end', minHeight: 46, cursor: 'pointer' }}>
+          <input id={id('minor')} type="checkbox" checked={!!f.minor} onChange={(e) => setF({ ...f, minor: e.target.checked })} style={{ width: 22, height: 22 }} />
+          <span>Moins de 18 ans <span className="mute small">(règles plus strictes appliquées)</span></span>
+        </label>
+      </div>
       {owner && (
         <label className="field" htmlFor={id('cost')}>Coût horaire chargé (€ / heure), visible seulement par la direction
           <input id={id('cost')} className="input" inputMode="decimal" value={f.hourlyCost ?? ''} onChange={set('hourlyCost')} placeholder="Ex. 18,50" style={{ maxWidth: 200 }} />

@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { longDay, shortDay, today } from '@/lib/util';
+import { RULES } from '@/lib/rules';
 import { api, useAction, WeekNav } from '../ui';
 
 type Sel = { userId: string; day: string } | null;
@@ -54,6 +55,7 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
       </div>
       {(msg || a.err) && <div role="status" className={a.err ? 'err' : 'note'}>{a.err || msg}</div>}
       {d.seen.unseen.length > 0 && <div className="mute small">Pas encore vu : {d.seen.unseen.join(', ')}</div>}
+      {d.holidays?.some(Boolean) && <div className="mute small">Jour férié cette semaine : {d.days.map((day: string, i: number) => d.holidays[i] ? `${d.holidays[i]} (${longDay(day)})` : null).filter(Boolean).join(', ')}.</div>}
       {d.alerts?.length > 0 && <LawAlerts list={d.alerts} convention={d.convention} />}
 
       {d.employees.length === 0 ? (
@@ -68,13 +70,17 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
             <thead>
               <tr>
                 <th style={{ textAlign: 'left', paddingLeft: 16 }}>Équipe</th>
-                {d.days.map((day: string) => <th key={day} className={day === t ? 'today' : ''}>{shortDay(day)}</th>)}
+                {d.days.map((day: string, i: number) => (
+                  <th key={day} className={day === t ? 'today' : ''}>{shortDay(day)}
+                    {d.holidays?.[i] && <small style={{ display: 'block', color: 'var(--gold2)', fontWeight: 600 }} title={d.holidays[i]}>Férié</small>}
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {d.employees.map((e: any) => (
                 <tr key={e.id}>
-                  <th scope="row" className="who">{e.name}<small>{e.poste || '—'}{e.contract === 'interim' ? ' · intérim' : ''}</small></th>
+                  <th scope="row" className="who">{e.name}<small>{e.poste || '—'}{e.contract === 'interim' ? ' · intérim' : ''}{e.minor ? ' · moins de 18 ans' : ''}</small></th>
                   {d.days.map((day: string) => {
                     const list = d.shifts.filter((s: any) => s.user_id === e.id && s.day === day);
                     const ok = inMission(e, day);
@@ -187,12 +193,25 @@ function LawAlerts({ list, convention }: { list: any[]; convention: string }) {
         </b>
         <span className="mute small">{open ? 'Masquer' : 'Voir'}</span>
       </button>
-      {open && list.map((x, i) => (
-        <div key={i} className="small" style={{ color: x.level === 'danger' ? 'var(--minus)' : 'var(--soft)' }}>
-          <b>{x.name}</b>{x.day ? ` · ${longDay(x.day)}` : ' · semaine'} : {x.text}
+      {open && list.map((x, i) => <AlertLine key={i} x={x} />)}
+      {open && <div className="mute small">Durées calculées sur le planning, pauses comprises. Vous pouvez quand même publier : ce sont des alertes pour vous aider, pas des blocages. <a href="/regles" target="_blank" rel="noopener">Toutes les règles expliquées</a></div>}
+    </div>
+  );
+}
+
+/** Une alerte, avec son « Pourquoi ? » qui explique la règle en une phrase et un exemple. */
+export function AlertLine({ x }: { x: any }) {
+  const [why, setWhy] = useState(false);
+  const r = RULES[x.rule as keyof typeof RULES];
+  return (
+    <div className="small">
+      <span style={{ color: x.level === 'danger' ? 'var(--minus)' : 'var(--soft)' }}><b>{x.name}</b>{x.day ? ` · ${longDay(x.day)}` : ' · semaine'} : {x.text}</span>
+      {r && <button type="button" onClick={() => setWhy(!why)} aria-expanded={why} style={{ marginLeft: 8, background: 'none', border: 0, color: 'var(--gold2)', textDecoration: 'underline', cursor: 'pointer', font: 'inherit', padding: 0 }}>Pourquoi ?</button>}
+      {why && r && (
+        <div className="card line" style={{ margin: '6px 0 4px', padding: '8px 12px' }}>
+          <b>{r.title}</b> — {r.short} {r.explain}<br /><span className="mute">Exemple : {r.example}</span> <a href={`/regles#${x.rule}`} target="_blank" rel="noopener">En savoir plus</a>
         </div>
-      ))}
-      {open && <div className="mute small">Durées calculées sur le planning, pauses comprises. Vous pouvez quand même publier : ce sont des alertes pour vous aider, pas des blocages.</div>}
+      )}
     </div>
   );
 }

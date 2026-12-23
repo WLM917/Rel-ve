@@ -18,7 +18,7 @@ export default async function Page() {
           <Link className="btn" href="/inscription">Patron ou directeur</Link>
           <Link className="btn" href="/rejoindre">Employé ou manager</Link>
         </div>
-        <div className="row"><span className="mute">Juste pour voir ?</span><DemoButton className="btn small" label="Voir la démo sans compte" /></div>
+        <div className="row"><span className="mute">Juste pour voir ?</span><DemoButton className="btn small" label="Démo restaurant" kind="restaurant" /><DemoButton className="btn small" label="Démo hôtel" kind="hotel" /></div>
       </div>}>
       <LoginForm />
     </AuthShell>

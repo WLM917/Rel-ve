@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import { ACTIVITIES } from '@/lib/activity';
 import { INCLUDED, planFor, PLANS, rangeLabel, TRIAL_DAYS } from '@/lib/plans';
 import { api, CopyButton, logout, useAction } from '../ui';
 
@@ -14,9 +15,38 @@ export function Settings() {
   return (
     <div className="stack" style={{ gap: 18 }}>
       <SettingsForm key={org.kiosk_token + org.name} org={org} origin={origin} reload={load} />
+      <LegalForm org={org} />
       <Subscription org={org} people={people} />
       <div><button className="btn" onClick={logout}>Se déconnecter</button></div>
     </div>
+  );
+}
+
+// Ce qu'il faut pour remplir les contrats et préparer la DPAE.
+function LegalForm({ org }: any) {
+  const L = org.legal || {};
+  const [f, setF] = useState<any>({ company: L.company || '', siret: L.siret || '', address: L.address || '', naf: L.naf || '', signer: L.signer || '', retraite: L.retraite || '', prevoyance: L.prevoyance || '' });
+  const [saved, setSaved] = useState(false);
+  const a = useAction();
+  const field = (k: string, label: string, ph = '', extra: any = {}) => (
+    <label className="field" htmlFor={`lg-${k}`}>{label}<input id={`lg-${k}`} className="input" value={f[k]} placeholder={ph} onChange={(e) => setF({ ...f, [k]: e.target.value })} {...extra} /></label>
+  );
+  return (
+    <form className="card stack" onSubmit={(e) => { e.preventDefault(); a.run(async () => { await api('/api/manager', { action: 'legal', legal: f }); setSaved(true); setTimeout(() => setSaved(false), 2500); }); }}>
+      <h3>Informations légales (contrats et DPAE)</h3>
+      <div className="soft small">Elles se remplissent toutes seules dans les contrats préparés par Relève et dans la liste de ce qu'il faut pour la DPAE. Vous les trouvez sur votre extrait Kbis ou votre avis de situation Insee.</div>
+      <div className="grid2">
+        {field('company', 'Raison sociale', 'Ex. SAS Le Comptoir', { maxLength: 120 })}
+        {field('siret', 'SIRET (14 chiffres)', '', { inputMode: 'numeric', maxLength: 20 })}
+        {field('address', 'Adresse du siège', '', { maxLength: 200 })}
+        {field('naf', 'Code NAF (APE)', 'Ex. 5610A', { maxLength: 10 })}
+        {field('signer', 'Qui signe les contrats', 'Ex. Karim Benali, directeur', { maxLength: 80 })}
+        {field('retraite', 'Caisse de retraite complémentaire', 'Ex. Klésia', { maxLength: 120 })}
+        {field('prevoyance', 'Organisme de prévoyance', '', { maxLength: 120 })}
+      </div>
+      <div className="err" role="alert">{a.err}</div>
+      <div className="row"><button className="btn gold" disabled={a.busy}>Enregistrer</button>{saved && <span className="note">Enregistré.</span>}</div>
+    </form>
   );
 }
 
@@ -112,7 +142,8 @@ function SettingsForm({ org, origin, reload }: any) {
         <h3>L'établissement</h3>
         <div className="grid2">
           <label className="field" htmlFor="st-n">Nom<input id="st-n" className="input" value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} /></label>
-          <label className="field" htmlFor="st-k">Activité<input id="st-k" className="input" value={kind} onChange={(e) => setKind(e.target.value)} maxLength={30} /></label>
+          <label className="field" htmlFor="st-k">Activité<input id="st-k" className="input" list="st-kinds" value={kind} onChange={(e) => setKind(e.target.value)} maxLength={30} />
+            <datalist id="st-kinds">{ACTIVITIES.map((x) => <option key={x} value={x} />)}</datalist></label>
           <label className="field" htmlFor="st-c">Ville<input id="st-c" className="input" value={city} onChange={(e) => setCity(e.target.value)} maxLength={60} /></label>
         </div>
         <h3 style={{ marginTop: 6 }}>Règles du temps de travail</h3>

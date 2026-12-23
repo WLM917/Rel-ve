@@ -1,4 +1,5 @@
 'use client';
+import { ACTIVITIES } from '@/lib/activity';
 import { useState } from 'react';
 import { api, useAction } from './ui';
 
@@ -38,7 +39,7 @@ export function SignupForm() {
       <div className="mute small" style={{ marginTop: -6 }}>Vos employés chercheront votre établissement par son nom et sa ville.</div>
       <div className="field">Votre activité
         <div className="chips">
-          {['Hôtel', 'Restaurant', 'Commerce', 'Autre'].map((k) => (
+          {ACTIVITIES.map((k) => (
             <button type="button" key={k} className="chip" aria-pressed={f.kind === k} onClick={() => setF({ ...f, kind: k })}>{k}</button>
           ))}
         </div>

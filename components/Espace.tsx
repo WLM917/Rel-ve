@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { balance, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today, TONE } from '@/lib/util';
 import { api, Bell, logout, useAction, WeekNav } from './ui';
 import { DemoBarEmployee } from './Demo';
+import { MonDossier } from './MonDossier';
 import { Messages, useUnread } from './Messages';
 
 type Me = { name: string; poste: string; org: string; pin: string | null; contract: string; missionStart: string | null; missionEnd: string | null };
@@ -102,6 +103,12 @@ function Accueil({ me, goPlanning, goProfil, goHeures }: any) {
           <button className="btn dark block" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/employee', { action: 'seen' }); await load(); })}>J'ai vu</button>
         </div>
       )}
+      {d.toSign && (
+        <button className="card goldcard row between" onClick={goProfil} style={{ border: 0, textAlign: 'left' }}>
+          <div><div style={{ fontWeight: 700, fontSize: 17 }}>Un contrat attend votre signature</div><div className="small">{d.toSign.title}</div></div>
+          <b style={{ whiteSpace: 'nowrap' }}>Lire et signer →</b>
+        </button>
+      )}
       <Mission me={me} />
       <div className="card stack" style={{ gap: 4 }}>
         <div className="mute small">Aujourd'hui</div>
@@ -175,6 +182,13 @@ function HeuresEmp({ start, setStart }: any) {
         <>
           <div className="card goldcard"><div className="big">{fmtMin(d.total)}</div><div style={{ fontWeight: 500, marginTop: 4 }}>badgées {d.label}</div></div>
           <Bilan d={d} />
+          {d.realAlerts?.length > 0 && (
+            <div className="card line stack" style={{ gap: 6 }}>
+              <b>À savoir sur tes pauses et ton repos</b>
+              {d.realAlerts.map((x: any, i: number) => <div key={i} className="small soft">{longDay(x.day)} : {x.text}</div>)}
+              <div className="mute small">La loi prévoit une pause de 20 min dès 6 h de travail et 11 h de repos entre deux journées. Pense à badger tes pauses.</div>
+            </div>
+          )}
           <div>
             {d.sessions.length === 0 && <div className="mute">Aucun pointage cette semaine.</div>}
             {d.sessions.map((s: any, i: number) => (
@@ -261,6 +275,7 @@ function Profil({ me }: { me: Me }) {
           <button className="btn small" onClick={() => setShow(!show)}>{show ? 'Masquer' : 'Afficher'}</button>
         </div>
       )}
+      <MonDossier />
       <div className="card stack" style={{ gap: 10 }}>
         <h3>Notifications</h3>
         {push === 'on' && <div className="note">Activées sur ce téléphone. Vous serez prévenu à chaque changement.</div>}

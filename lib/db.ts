@@ -24,6 +24,11 @@ alter table orgs add column if not exists city text not null default '';
 alter table orgs add column if not exists search_key text not null default '';
 alter table orgs add column if not exists convention text not null default 'hcr';
 alter table orgs add column if not exists ratio_target numeric;
+alter table orgs add column if not exists legal jsonb not null default '{}';
+alter table orgs add column if not exists covers_per_server int not null default 25;
+alter table orgs add column if not exists covers_per_cook int not null default 35;
+alter table orgs add column if not exists floor_postes text not null default 'Salle, Bar';
+alter table orgs add column if not exists kitchen_postes text not null default 'Cuisine';
 create table if not exists users (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references orgs(id) on delete cascade,
@@ -44,6 +49,11 @@ create table if not exists users (
 alter table users add column if not exists is_lead boolean not null default false;
 alter table users add column if not exists counter_from date;
 alter table users add column if not exists hourly_cost numeric;
+alter table users add column if not exists minor boolean not null default false;
+alter table users add column if not exists hire_date date;
+alter table users add column if not exists dpae_at date;
+alter table users add column if not exists dpae_ref text;
+alter table users add column if not exists onboarding jsonb not null default '{}';
 alter table users add column if not exists lead_postes text[] not null default '{}';
 create unique index if not exists users_org_pin on users(org_id, badge_pin) where badge_pin is not null and active;
 create table if not exists shifts (
@@ -86,6 +96,7 @@ create table if not exists occupancy (
   recouches int not null default 0,
   primary key (org_id, day)
 );
+alter table occupancy add column if not exists covers int not null default 0;
 create table if not exists push_subs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references users(id) on delete cascade,
@@ -156,6 +167,34 @@ create table if not exists revenue (
   actual numeric,
   primary key (org_id, day)
 );
+create table if not exists documents (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  kind text not null default 'autre',
+  name text not null,
+  mime text not null,
+  size int not null,
+  data bytea not null,
+  uploaded_by uuid references users(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists documents_user on documents(user_id, created_at);
+create table if not exists contracts (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  kind text not null,
+  title text not null,
+  body text not null,
+  status text not null default 'draft' check (status in ('draft','sent','signed','cancelled')),
+  body_hash text,
+  employer_name text, employer_sig text, employer_signed_at timestamptz, employer_ip text,
+  employee_name text, employee_sig text, employee_signed_at timestamptz, employee_ip text,
+  created_at timestamptz not null default now(),
+  sent_at timestamptz
+);
+create index if not exists contracts_user on contracts(user_id, created_at);
 create table if not exists join_hits (ip text not null, at timestamptz not null default now());
 create index if not exists join_hits_ip on join_hits(ip, at);
 commit;

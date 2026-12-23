@@ -9,7 +9,7 @@ export const POST = guard(async (req) => {
   const b = await readBody(req);
 
   if (b.action === 'start') {
-    const { manager } = await createDemo();
+    const { manager } = await createDemo(b.kind === 'restaurant' ? 'restaurant' : 'hotel');
     await setSession(manager);
     return ok({ to: '/gestion' });
   }

@@ -3,7 +3,7 @@ import './globals.css';
 
 export const metadata: Metadata = {
   title: 'Relève · Le planning de votre équipe',
-  description: "Planning d'équipe pour hôtels et restaurants : notifications à chaque changement, badgeuse, heures, effectif et intérimaires.",
+  description: "Planning d'équipe pour hôtels, restaurants, cafés et commerces : notifications, badgeuse, droit du travail vérifié, masse salariale, export paie et dossier d'embauche.",
   manifest: '/manifest.webmanifest',
   appleWebApp: { capable: true, title: 'Relève', statusBarStyle: 'black-translucent' },
   icons: { icon: '/icon.svg', apple: '/apple-touch-icon.png' },

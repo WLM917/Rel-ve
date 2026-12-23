@@ -3,18 +3,24 @@ import { addDays, parisParts } from './util';
 
 export type Session = {
   day: string; start: string; end: string | null; pauseMin: number; workMin: number; ongoing: boolean; missingEnd: boolean;
+  /** Pour vérifier les règles : début et fin en millisecondes, et minutes travaillées avant la première vraie pause. */
+  startTs: number; endTs: number; beforePause20: number; beforePause30: number;
 };
 
 type Ev = { user_id: string; kind: string; at: string | Date };
 
 function build(events: Ev[]): Session[] {
   const out: Session[] = [];
-  let cur: { startT: number; pauseMs: number; pauseStart: number | null; lastT: number } | null = null;
+  let cur: { startT: number; pauseMs: number; pauseStart: number | null; lastT: number; segStart: number; worked: number; b20: number | null; b30: number | null } | null = null;
   const fin = (c: NonNullable<typeof cur>, endT: number, ongoing: boolean, missingEnd: boolean) => {
     let pause = c.pauseMs;
     if (c.pauseStart != null) pause += Math.max(0, endT - c.pauseStart);
     const work = Math.max(0, endT - c.startT - pause);
+    const tail = c.pauseStart == null ? Math.max(0, endT - c.segStart) : 0;
+    const total = (c.worked + tail) / 60000;
     out.push({
+      startTs: c.startT, endTs: endT,
+      beforePause20: Math.round(c.b20 ?? total), beforePause30: Math.round(c.b30 ?? total),
       day: parisParts(new Date(c.startT)).date,
       start: parisParts(new Date(c.startT)).time,
       end: ongoing || missingEnd ? null : parisParts(new Date(endT)).time,
@@ -27,14 +33,21 @@ function build(events: Ev[]): Session[] {
     const t = new Date(e.at).getTime();
     if (e.kind === 'start') {
       if (cur) fin(cur, cur.lastT, false, true);
-      cur = { startT: t, pauseMs: 0, pauseStart: null, lastT: t };
+      cur = { startT: t, pauseMs: 0, pauseStart: null, lastT: t, segStart: t, worked: 0, b20: null, b30: null };
     } else if (!cur) {
       continue;
     } else if (e.kind === 'pause_start') {
-      if (cur.pauseStart == null) cur.pauseStart = t;
+      if (cur.pauseStart == null) { cur.pauseStart = t; cur.worked += t - cur.segStart; }
       cur.lastT = t;
     } else if (e.kind === 'pause_end') {
-      if (cur.pauseStart != null) { cur.pauseMs += t - cur.pauseStart; cur.pauseStart = null; }
+      if (cur.pauseStart != null) {
+        const len = t - cur.pauseStart;
+        cur.pauseMs += len;
+        // Première pause d'au moins 20 min (30 min pour les mineurs) : on note combien de temps a été travaillé avant.
+        if (len >= 20 * 60000 && cur.b20 == null) cur.b20 = cur.worked / 60000;
+        if (len >= 30 * 60000 && cur.b30 == null) cur.b30 = cur.worked / 60000;
+        cur.pauseStart = null; cur.segStart = t;
+      }
       cur.lastT = t;
     } else if (e.kind === 'end') {
       fin(cur, t, false, false);
