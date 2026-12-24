@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { fmtMin, longDay, shortDay } from '@/lib/util';
-import { api, useAction, WeekNav } from '../ui';
+import { api, Term, useAction, WeekNav } from '../ui';
 
 const eur = (n: number | null | undefined, digits = 0) =>
   n == null ? '—' : n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: digits, minimumFractionDigits: digits });
@@ -25,19 +25,19 @@ export function Pilotage({ start, setStart, goTeam }: { start: string; setStart:
     ca: withCa.length ? withCa.reduce((t: number, r: any) => t + r.actual, 0) : null,
   };
   const tone = (p: number | null) => (p == null || d.target == null ? 'inherit' : p <= d.target ? 'var(--plus)' : 'var(--minus)');
-  const overlaps = d.rows.flatMap((r: any) => r.overlaps.map((o: any) => ({ ...o, day: r.day })));
+  const all = d.rows.flatMap((r: any) => r.overlaps.map((o: any) => ({ ...o, day: r.day })));
+  const overlaps = all.filter((o: any) => !o.wanted), wanted = all.filter((o: any) => o.wanted);
+  const names = (l: string[]) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).map((n) => n.split(' ')[0]).join(', ')} et ${l[l.length - 1].split(' ')[0]}`);
 
   return (
     <div className="stack" style={{ gap: 18 }}>
       <div className="row between">
         <div>
           <h1>Pilotage {d.label}</h1>
-          <div className="soft" style={{ marginTop: 6 }}>Ce que coûte votre planning, comparé à votre chiffre d'affaires. Visible seulement par la direction.</div>
+          <div className="soft" style={{ marginTop: 6, maxWidth: 640 }}>Ce que coûte votre équipe, comparé à ce que vous encaissez. Tapez votre chiffre d’affaires dans les cases du tableau, le reste se calcule tout seul. Touchez un <b style={{ color: 'var(--gold2)' }}>?</b> pour comprendre un chiffre.</div>
         </div>
         <WeekNav start={start} onChange={setStart} />
       </div>
-
-      <Guide d={d} />
 
       {d.missing.length > 0 && (
         <div className="card line row between">
@@ -47,8 +47,8 @@ export function Pilotage({ start, setStart, goTeam }: { start: string; setStart:
       )}
 
       <div className="grid2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))' }}>
-        <Kpi title="Prévu (planning)" min={planned.min} cost={planned.cost} ca={planned.ca} target={d.target} tone={tone} />
-        <Kpi title={withCa.length ? `Réel (badgeuse) · ${withCa.length} jour${withCa.length > 1 ? 's' : ''} avec CA réel saisi` : 'Réel (badgeuse) · saisissez le CA réel de chaque jour'} min={real.min} cost={real.cost} ca={real.ca} target={d.target} tone={tone} />
+        <Kpi title="Prévu (planning)" help="Calculé avec votre planning et le chiffre d’affaires que vous prévoyez." min={planned.min} cost={planned.cost} ca={planned.ca} target={d.target} tone={tone} />
+        <Kpi help="Calculé avec les heures vraiment badgées et le vrai chiffre de la caisse, seulement les jours où vous l’avez tapé." title={withCa.length ? `Réel (badgeuse) · ${withCa.length} jour${withCa.length > 1 ? 's' : ''} avec CA réel saisi` : 'Réel (badgeuse) · saisissez le CA réel de chaque jour'} min={real.min} cost={real.cost} ca={real.ca} target={d.target} tone={tone} />
       </div>
 
       <div className="card scroll" style={{ padding: '8px 12px' }}>
@@ -80,39 +80,40 @@ export function Pilotage({ start, setStart, goTeam }: { start: string; setStart:
             })}
           </tbody>
         </table>
+        <div className="mute small" style={{ padding: '8px 4px' }}>Chaque soir, tapez le chiffre de la caisse dans « CA réel » pour voir le vrai ratio du jour.</div>
       </div>
 
       <div className="card stack" style={{ gap: 10 }}>
         <h3>Encadrement en même temps</h3>
-        <div className="soft small">Quand deux cadres travaillent sur les mêmes heures (par exemple le directeur et le chef de cuisine), ces heures coûtent cher. Souvent, un manager avec un chef adjoint ou un chef de partie suffit.</div>
-        {overlaps.length === 0 ? <div className="mute small">Aucun chevauchement d'au moins 1 h cette semaine.</div> : overlaps.map((o: any, i: number) => (
+        <div className="soft small">Quand vous mettez au planning plusieurs cadres sur les mêmes heures sans les avoir demandés dans vos besoins (onglet Effectif), Relève le signale ici avec le prix de ces heures. À vous de voir si l’un d’eux peut être décalé ou remplacé par un adjoint.</div>
+        {overlaps.length === 0 ? <div className="mute small">Rien à signaler cette semaine.</div> : overlaps.map((o: any, i: number) => (
           <div key={i} className="row between" style={{ borderTop: '1px solid #2b2519', paddingTop: 8 }}>
-            <div><b>{longDay(o.day)}</b><div className="soft small">{o.a} et {o.b} ensemble de {o.from} à {o.to} ({fmtMin(o.minutes)})</div></div>
+            <div><b>{longDay(o.day)}{o.service ? ` · ${o.service.toLowerCase()}` : ''}</b><div className="soft small">{names(o.names)} ensemble de {o.from} à {o.to} ({fmtMin(o.minutes)})</div></div>
             <b style={{ color: 'var(--minus)', whiteSpace: 'nowrap' }}>{o.cost == null ? 'coût inconnu' : eur(o.cost)}</b>
           </div>
         ))}
-        <div className="mute small">Comptés comme encadrement : les managers nommés et les postes Direction, Directeur, Gérant, Chef de cuisine, Manager, Responsable{d.encadrants.length ? ` (${d.encadrants.join(', ')})` : ''}. Pensez à ajouter une fiche pour le directeur s'il fait des services, pour compter son coût.</div>
+        {wanted.length > 0 && <div className="mute small">Demandés dans vos besoins, donc pas signalés : {[...new Set(wanted.map((o: any) => `${longDay(o.day).split(' ')[0].toLowerCase()}${o.service ? ` ${o.service.toLowerCase()}` : ''}`))].join(', ')}.</div>}
+        <div className="mute small">Cadres : les managers, le chef de cuisine et la direction{d.encadrants.length ? ` (${d.encadrants.join(', ')})` : ''}. Les autres salariés ne sont pas comptés ici.</div>
       </div>
 
-      <div className="mute small">
-        Ratio de masse salariale = coût du personnel ÷ chiffre d'affaires HT × 100. CA par heure = chiffre d'affaires HT ÷ heures travaillées.
-        {d.target != null ? ` Objectif : ${String(d.target).replace('.', ',')} % (en vert en dessous, en rouge au-dessus).` : " Fixez un objectif de ratio dans Réglages pour colorer les chiffres."}
-        {' '}Le coût de chaque personne est le coût horaire renseigné dans sa fiche, charges comprises.
-      </div>
     </div>
   );
 }
 
-function Kpi({ title, min, cost, ca, target, tone }: any) {
+function Kpi({ title, help, min, cost, ca, target, tone }: any) {
   const ratio = pct(cost, ca), ph = perHour(ca, min);
+  const line = (label: string, h: string, value: React.ReactNode) => (
+    <div className="row between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap', gap: 10 }}><Term label={label} help={h} />{value}</div>
+  );
   return (
-    <div className="card stack" style={{ gap: 6 }}>
-      <div className="mute small">{title}</div>
-      <div className="row between"><span className="soft">Heures</span><b>{fmtMin(min)}</b></div>
-      <div className="row between"><span className="soft">Masse salariale</span><b>{eur(cost)}</b></div>
-      <div className="row between"><span className="soft">Chiffre d'affaires HT</span><b>{eur(ca)}</b></div>
-      <div className="row between"><span className="soft">Ratio masse salariale / CA</span><b style={{ color: tone(ratio), fontSize: 20 }}>{ratio == null ? '—' : `${ratio.toFixed(1).replace('.', ',')} %`}</b></div>
-      <div className="row between"><span className="soft">CA par heure travaillée</span><b>{eur(ph)}</b></div>
+    <div className="card stack" style={{ gap: 8 }}>
+      <Term label={title} help={help} className="mute small" />
+      {line('Heures', 'Le total des heures de l’équipe sur la semaine.', <b>{fmtMin(min)}</b>)}
+      {line('Masse salariale', 'Ce que coûtent ces heures, charges comprises. Elle se compte au moment où on travaille, même si la paie part en fin de mois.', <b>{eur(cost)}</b>)}
+      {line('Chiffre d’affaires HT', 'Ce que vous encaissez, hors taxes.', <b>{eur(ca)}</b>)}
+      {line('Ratio salaires / CA', `La part de ce que vous encaissez qui part en salaires : 25 % = 25 € sur 100 €.${target != null ? ` En vert sous votre objectif de ${String(target).replace('.', ',')} %, en rouge au-dessus.` : ''}`,
+        <b style={{ color: tone(ratio), fontSize: 20 }}>{ratio == null ? '—' : `${ratio.toFixed(1).replace('.', ',')} %`}</b>)}
+      {line('CA par heure', 'Ce que rapporte chaque heure de travail. S’il baisse, il y avait trop de monde pour l’activité.', <b>{eur(ph)}</b>)}
       {target != null && ratio != null && <div className="small" style={{ color: tone(ratio) }}>{ratio <= target ? `Sous l'objectif de ${target} %` : `Au-dessus de l'objectif de ${target} %`}</div>}
     </div>
   );
@@ -138,43 +139,5 @@ function Money({ day, field, value, other, reload }: any) {
         placeholder="€" style={{ width: 96 }} />
       {state && <div className="small err">{state}</div>}
     </span>
-  );
-}
-
-/** Le mode d'emploi de la page, avec un exemple pris dans les vrais chiffres de la semaine. */
-function Guide({ d }: { d: any }) {
-  const [open, setOpen] = useState(() => { try { return localStorage.getItem('releve:guide-pilotage') !== 'closed'; } catch { return true; } });
-  const toggle = () => { const v = !open; setOpen(v); try { localStorage.setItem('releve:guide-pilotage', v ? 'open' : 'closed'); } catch { /* rien */ } };
-  const ex = d.rows.find((r: any) => r.forecast && r.plannedCost) || null;
-  const ratio = ex ? (ex.plannedCost / ex.forecast) * 100 : null;
-  const step = (n: number, title: string, body: React.ReactNode) => (
-    <div className="row" style={{ alignItems: 'flex-start', gap: 12 }}>
-      <span className="pill gold" style={{ minWidth: 30, justifyContent: 'center' }}>{n}</span>
-      <div style={{ flex: 1 }}><b>{title}</b><div className="soft small" style={{ marginTop: 2 }}>{body}</div></div>
-    </div>
-  );
-  return (
-    <div className="card stack" style={{ gap: 12, border: '1px solid var(--gold)' }}>
-      <button type="button" onClick={toggle} aria-expanded={open} className="row between"
-        style={{ background: 'none', border: 0, color: 'inherit', font: 'inherit', padding: 0, cursor: 'pointer', textAlign: 'left' }}>
-        <b style={{ color: 'var(--gold2)' }}>Comment lire cette page (2 minutes)</b>
-        <span className="mute small">{open ? 'Masquer' : 'Afficher'}</span>
-      </button>
-      {open && (
-        <>
-          {step(1, 'Le coût horaire de chaque personne', <>Dans <b>Équipe → Modifier</b>, la case « coût horaire chargé » : ce que vous coûte 1 heure de la personne, charges patronales comprises. Votre comptable vous le donne. C'est la base de tous les calculs.</>)}
-          {step(2, 'Les heures prévues et le coût prévu', <>Relève prend le planning de chaque jour et multiplie les heures de chacun par son coût horaire. Exemple : 8 h × 15 € + 8 h × 30 € = <b>360 €</b> de salaires pour la journée.</>)}
-          {step(3, "Le chiffre d'affaires (CA)", <>Tapez dans les cases le <b>CA prévu</b> (ce que vous pensez encaisser, hors taxes) et, une fois la journée passée, le <b>CA réel</b> (le vrai chiffre de la caisse, hors taxes).</>)}
-          {step(4, 'Le ratio masse salariale / CA', <>
-            C'est la part de chaque euro encaissé qui part en salaires : coût du personnel ÷ CA × 100.
-            {ex ? <> Exemple de votre semaine : <b>{Math.round(ex.plannedCost)} €</b> de salaires pour <b>{Math.round(ex.forecast)} €</b> de CA → <b>{ratio!.toFixed(1).replace('.', ',')} %</b>. Sur 100 € encaissés, {ratio!.toFixed(0)} € paient l'équipe.</> : <> Exemple : 900 € de salaires pour 3 000 € de CA → 30 % : sur 100 € encaissés, 30 € paient l'équipe.</>}
-            {' '}Plus il est bas, plus l'établissement garde de marge. En vert sous votre objectif (Réglages), en rouge au-dessus.
-          </>)}
-          {step(5, 'Le CA par heure travaillée (productivité)', <>CA ÷ nombre d'heures travaillées. Exemple : 3 000 € avec 60 h de travail → <b>50 € par heure</b>. S'il baisse, il y a trop de monde pour l'activité du jour.</>)}
-          {step(6, 'Prévu ou réel', <>À gauche, le <b>prévu</b> (le planning et le CA prévu) pour préparer la semaine. À droite, le <b>réel</b> (les heures badgées et le CA de la caisse) pour vérifier après coup. Le réel ne compte que les jours où vous avez tapé le CA réel.</>)}
-          {step(7, 'Encadrement en même temps', <>Quand deux cadres (directeur, chef de cuisine, managers…) travaillent sur les mêmes heures, Relève l'affiche avec ce que ça coûte. C'est souvent là qu'on peut gagner de l'argent : décaler un des deux, ou le remplacer par un chef de partie ou un adjoint.</>)}
-        </>
-      )}
-    </div>
   );
 }

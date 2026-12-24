@@ -145,18 +145,13 @@ function Staffing({ s, start, setStart, reload }: any) {
       <div className="row between">
         <div>
           <h1>{title}</h1>
-          <div className="soft" style={{ marginTop: 6 }}>{!s.hasNeeds ? 'Indiquez d’abord combien il vous faut de personnes, par poste et par service (plus bas).' : s.gap ? worst.slice(0, 4).join(' · ') + (worst.length > 4 ? ' …' : '') : 'Chaque poste a son monde à chaque service.'}</div>
+          <div className="soft" style={{ marginTop: 6 }}>{!s.hasNeeds ? 'Qui manque, service par service et poste par poste.' : s.gap ? worst.slice(0, 4).join(' · ') + (worst.length > 4 ? ' …' : '') : 'Chaque poste a son monde à chaque service.'}</div>
         </div>
         <WeekNav start={start} onChange={setStart} />
       </div>
 
       {!s.hasNeeds && (
-        <div className="card line stack" style={{ gap: 6 }}>
-          <h3>Comment ça marche</h3>
-          <div className="soft">1. Vos <b>services</b> : les créneaux de votre établissement, par exemple Midi de 10 h 45 à 15 h 30 et Soir de 18 h 15 à 23 h 45.</div>
-          <div className="soft">2. Vos <b>besoins</b> : pour chaque jour de la semaine, vous indiquez combien il vous faut de serveurs, runners, cuisiniers, plongeurs, managers… à chaque service. C’est vous qui fixez les chiffres.</div>
-          <div className="soft">3. Relève regarde le <b>planning</b> : une personne compte dans un service si son horaire couvre ce service, et elle compte dans la ligne de son poste (celui de sa fiche dans Équipe). Vous voyez tout de suite ce qui manque.</div>
-        </div>
+        <div className="card line soft small">Vous indiquez combien il vous faut de personnes par poste à chaque service (plus bas). Relève regarde le planning et vous montre ce qui manque.</div>
       )}
 
       <div className="row" style={{ alignItems: 'flex-start', gap: 20 }}>
@@ -177,7 +172,7 @@ function Staffing({ s, start, setStart, reload }: any) {
               ))}
             </tbody>
           </table>
-          <div className="mute small" style={{ padding: '8px 4px' }}>Touchez un jour pour voir le détail poste par poste. « 9 / 11 » = 9 places pourvues sur les 11 demandées ; « +2 » = 2 personnes en plus de ce qui est demandé (sur un autre poste, elles ne comblent pas le manque).</div>
+          <div className="mute small" style={{ padding: '8px 4px' }}>« 4 / 5 » = 4 places remplies sur 5 demandées. Touchez un jour pour voir qui manque.</div>
         </div>
 
         <div className="card goldcard stack" style={{ flex: '1 1 340px', gap: 12 }}>
@@ -209,7 +204,7 @@ function Staffing({ s, start, setStart, reload }: any) {
       {editDay && (
         <div className="card line stack">
           <h3>Besoins du {longDay(day.day).toLowerCase()} seulement</h3>
-          <div className="soft small">Pour un jour qui sort de l’ordinaire : un groupe, un jour férié, une fermeture… La semaine type ne change pas.</div>
+          <div className="soft small">Pour un jour qui sort de l’ordinaire (un groupe, un jour férié, une fermeture). Les autres semaines ne changent pas.</div>
           <NeedsGrid key={day.day + JSON.stringify(day.needs)} services={s.services} postes={s.postes} initial={day.needs}
             onSave={async (needs: any) => { await api('/api/manager', { action: 'needs-save', scope: day.day, needs }); setEditDay(false); await reload(); }} saveLabel="Enregistrer pour ce jour" />
         </div>
@@ -230,7 +225,7 @@ function WeekNeeds({ s, reload, start }: any) {
   return (
     <div className="card stack">
       <h3>Vos besoins, service par service (semaine type)</h3>
-      <div className="soft small">Combien il vous faut de personnes de chaque poste, à chaque service. Ces chiffres servent toutes les semaines ; pour un jour particulier, utilisez « Changer les besoins de ce jour seulement ».{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
+      <div className="soft small">Combien il vous faut de personnes de chaque poste, à chaque service. Ces chiffres valent pour toutes les semaines.{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
       <div className="chips">
         {WEEKDAYS.map((w, i) => <button key={w} type="button" className="chip" aria-pressed={wd === i} onClick={() => { setWd(i); setSaved(''); }}>{w}</button>)}
       </div>
@@ -311,7 +306,7 @@ function Services({ s, reload }: any) {
   return (
     <div className="card stack">
       <h3>Vos services</h3>
-      <div className="soft small">Les créneaux de votre établissement, avec vos horaires à vous. Une personne compte dans un service si son horaire au planning en couvre au moins une heure (ou la moitié, pour un service court). Quelqu’un en coupure compte au midi et au soir.{!s.servicesCustom ? ' Ceux-ci sont proposés par défaut : adaptez-les.' : ''}</div>
+      <div className="soft small">Vos créneaux, avec vos horaires. Une personne compte dans un service si son horaire au planning en couvre au moins 1 h.{!s.servicesCustom ? ' Ceux-ci sont proposés par défaut : adaptez-les.' : ''}</div>
       {list.map((v, i) => (
         <div key={v.id || i} className="row" style={{ gap: 8, alignItems: 'flex-end' }}>
           <label className="field" style={{ flex: '1 1 140px' }}>Nom<input className="input" value={v.label} maxLength={20} onChange={(e) => upd(i, 'label', e.target.value)} /></label>
@@ -328,7 +323,6 @@ function Services({ s, reload }: any) {
         <button type="button" className="btn gold" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'services-save', services: list }); setSaved(true); await reload(); })}>Enregistrer les services</button>
         {saved && <span className="note">Enregistré.</span>}
       </div>
-      <div className="mute small">Retirer un service efface aussi les besoins qui lui étaient rattachés.</div>
     </div>
   );
 }

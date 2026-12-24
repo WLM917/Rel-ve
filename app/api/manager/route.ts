@@ -140,8 +140,12 @@ async function pilotageView(c: Ctx, start: string) {
     q<{ user_id: string; day: string; d_start: string; d_end: string }>(
       'select user_id, day, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on', [orgId, start, end]),
     q<{ day: string; forecast: string | null; actual: string | null }>('select day, forecast, actual from revenue where org_id = $1 and day between $2 and $3', [orgId, start, end]),
-    one<{ ratio_target: string | null }>('select ratio_target from orgs where id = $1', [orgId]),
+    one<{ ratio_target: string | null; kind: string; services: Service[] | null }>('select ratio_target, kind, services from orgs where id = $1', [orgId]),
   ]);
+  const act = activityOf(org!.kind);
+  const services: Service[] = Array.isArray(org!.services) && org!.services.length ? org!.services : defaultServices(act.mode, act.unit);
+  const needRows = await q<{ scope: string; service: string; poste: string; n: number }>(
+    `select scope, service, poste, n from staff_needs where org_id = $1 and (scope like 'w%' or scope between $2 and $3)`, [orgId, start, end]);
   const sessions = await sessionsFor(orgId, null, start);
   const cost = new Map(people.map((p) => [p.id, p.hourly_cost == null ? null : Number(p.hourly_cost)]));
   const byId = new Map(people.map((p) => [p.id, p]));
@@ -163,23 +167,35 @@ async function pilotageView(c: Ctx, start: string) {
         if (k == null) missing.add(uid); else badgedCost += (x.workMin / 60) * k;
       }
     }
-    // Encadrement en même temps : chaque paire d'encadrants dont les services se chevauchent.
-    const lead = ds.filter((s) => isEncadrant(byId.get(s.user_id) || {}));
-    const overlaps: any[] = [];
-    for (let i = 0; i < lead.length; i++) for (let j = i + 1; j < lead.length; j++) {
-      const a = lead[i], b = lead[j];
-      if (a.user_id === b.user_id) continue;
-      const a1 = toMin(a.d_start), a2 = a1 + shiftMinutes(a.d_start, a.d_end);
-      const b1 = toMin(b.d_start), b2 = b1 + shiftMinutes(b.d_start, b.d_end);
-      const from = Math.max(a1, b1), to = Math.min(a2, b2);
-      if (to - from < 60) continue;
-      const ka = cost.get(a.user_id), kb = cost.get(b.user_id);
-      const hhmm = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-      overlaps.push({
-        a: byId.get(a.user_id).name, b: byId.get(b.user_id).name, from: hhmm(from), to: hhmm(to), minutes: to - from,
-        cost: ka == null || kb == null ? null : money(((to - from) / 60) * (ka + kb)),
-      });
+    // Encadrement en même temps : les moments où plusieurs cadres sont au planning ensemble (au moins 1 h).
+    const hhmm = (m: number) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+    const lead = ds.filter((s) => isEncadrant(byId.get(s.user_id) || {}))
+      .map((s) => { const a = toMin(s.d_start); return { uid: s.user_id, a, b: a + shiftMinutes(s.d_start, s.d_end) }; });
+    const cuts = [...new Set(lead.flatMap((x) => [x.a, x.b]))].sort((x, y) => x - y);
+    const groups: { from: number; to: number; ids: string[] }[] = [];
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const ids = [...new Set(lead.filter((x) => x.a <= cuts[i] && x.b >= cuts[i + 1]).map((x) => x.uid))].sort();
+      if (ids.length < 2) continue;
+      const last = groups[groups.length - 1];
+      if (last && last.to === cuts[i] && last.ids.join() === ids.join()) last.to = cuts[i + 1];
+      else groups.push({ from: cuts[i], to: cuts[i + 1], ids });
     }
+    const scope = needRows.some((n) => n.scope === day) ? day : scopeOfWeekday(days.indexOf(day));
+    const overlaps = groups.filter((g) => g.to - g.from >= 60).map((g) => {
+      const ks = g.ids.map((id) => cost.get(id));
+      // « Demandé » : vos besoins prévoient déjà autant de cadres de chaque poste sur ce service.
+      const span = { start: hhmm(g.from), end: hhmm(g.to) };
+      const wanted = services.some((svc) => covers(span, svc) && g.ids.every((id) => {
+        const poste = byId.get(id).poste || '';
+        const same = g.ids.filter((x) => samePoste(byId.get(x).poste || '', poste)).length;
+        return (needRows.find((n) => n.scope === scope && n.service === svc.id && samePoste(n.poste, poste))?.n ?? 0) >= same;
+      }));
+      return {
+        names: g.ids.map((id) => byId.get(id).name), from: hhmm(g.from), to: hhmm(g.to), minutes: g.to - g.from, wanted,
+        service: services.find((svc) => covers(span, svc))?.label || null,
+        cost: ks.some((k) => k == null) ? null : money(((g.to - g.from) / 60) * ks.reduce((a: number, k) => a + (k as number), 0)),
+      };
+    });
     const r = rev.find((x) => x.day === day);
     return {
       day, plannedMin, plannedCost: money(plannedCost), badgedMin, badgedCost: money(badgedCost),

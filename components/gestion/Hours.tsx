@@ -51,12 +51,9 @@ export function Hours({ start, setStart, owner }: { start: string; setStart: (s:
         </table>
       </div>
       {owner && <PayExport convention={d.convention} />}
-      <div className="stack small" style={{ gap: 4 }}>
-        <div><b style={{ color: 'var(--plus)' }}>En vert</b> <span className="soft">: heures faites en plus du contrat (heures sup).</span></div>
-        <div><b style={{ color: 'var(--minus)' }}>En rouge</b> <span className="soft">: heures en moins par rapport au contrat.</span></div>
-        <div className="mute">{d.state === 'current'
-          ? "Semaine en cours : on affiche ce qu'il reste à faire, le bilan tombe à la fin de la semaine."
-          : 'Calcul : heures badgées (pauses retirées) moins les heures du contrat. Pour un intérimaire, le contrat compte seulement les jours de sa mission.'}</div>
+      <div className="small soft">
+        <b style={{ color: 'var(--plus)' }}>En vert</b> : heures faites en plus du contrat. <b style={{ color: 'var(--minus)' }}>En rouge</b> : heures en moins.
+        {d.state === 'current' ? ' Semaine en cours : « encore 21 h » = ce qu’il reste à faire.' : ''}
       </div>
     </div>
   );
@@ -73,7 +70,7 @@ function Counters({ rows, reload }: { rows: any[]; reload: () => Promise<void> }
       <div className="row between" style={{ alignItems: 'flex-end' }}>
         <div>
           <h2 style={{ font: '400 26px var(--title)', color: 'var(--gold2)', margin: 0 }}>Compteur d'heures</h2>
-          <div className="mute small">Le total de chaque personne, semaine après semaine. Chacun voit aussi le sien dans son appli.</div>
+          <div className="mute small">Les heures sup et les heures dues de chacun, additionnées semaine après semaine. Chacun voit aussi le sien dans son appli.</div>
         </div>
         <div className="small" style={{ textAlign: 'right' }}>
           <div><b style={{ color: 'var(--plus)' }}>{fmtMin(sup)}</b> <span className="soft">d'heures sup dans l'équipe</span></div>
@@ -113,7 +110,7 @@ function Counters({ rows, reload }: { rows: any[]; reload: () => Promise<void> }
         </table>
       </div>
       <div className="err" role="alert">{a.err}</div>
-      <div className="mute small">Chaque semaine terminée, on compare les heures badgées (pauses retirées) au contrat, et on additionne. Le compteur démarre le lundi qui suit l'arrivée de la personne dans l'appli. Une semaine sans aucun pointage (congés, absence) n'est pas comptée.</div>
+      <div className="mute small">Chaque semaine terminée : heures badgées moins heures du contrat. Une semaine sans aucun pointage (congés, absence) n’est pas comptée.</div>
     </div>
   );
 }
@@ -124,14 +121,14 @@ function PayExport({ convention }: { convention: string }) {
   return (
     <div className="card stack" style={{ gap: 10 }}>
       <h3>Export paie du mois</h3>
-      <div className="soft small">Un fichier par mois, à envoyer à votre comptable : heures prévues, heures badgées, heures sup par taux de majoration ({convention === 'code' ? '+25 % puis +50 %, Code du travail' : '+10 %, +20 % puis +50 %, convention HCR'}), heures complémentaires des temps partiels et heures dues.</div>
+      <div className="soft small">Le fichier à envoyer à votre comptable pour faire les fiches de paie : les heures de chacun, avec les heures sup ({convention === 'code' ? '+25 %, +50 %' : '+10 %, +20 %, +50 %'}), de nuit et des jours fériés déjà calculées.</div>
       <div className="row">
         <label className="field" htmlFor="exp-m" style={{ maxWidth: 220 }}>Mois
           <input id="exp-m" className="input" type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
         </label>
         <a className="btn gold" href={`/api/manager/export?month=${month}`} download>Télécharger le fichier</a>
       </div>
-      <div className="mute small">Les heures sup se comptent par semaine : une semaine est rattachée au mois où elle se termine. À faire valider par votre comptable.</div>
+      <div className="mute small">Une semaine à cheval sur deux mois compte dans le mois où elle se termine.</div>
     </div>
   );
 }

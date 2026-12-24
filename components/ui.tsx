@@ -68,3 +68,18 @@ export async function logout() {
   await api('/api/auth', { action: 'logout' }).catch(() => {});
   window.location.href = '/';
 }
+
+/** Un mot avec un petit « ? » : on touche, une explication d'une ou deux phrases s'affiche juste en dessous. */
+export function Term({ label, help, className = 'soft' }: { label: React.ReactNode; help: React.ReactNode; className?: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span style={{ display: 'inline-flex', flexDirection: 'column', minWidth: 0 }}>
+      <span className={className} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        {label}
+        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={open ? 'Masquer l’explication' : 'Explication'}
+          style={{ width: 20, height: 20, borderRadius: 10, border: '1px solid var(--gold)', background: open ? 'var(--gold)' : 'transparent', color: open ? 'var(--dark)' : 'var(--gold2)', font: '700 12px/18px var(--body)', padding: 0, cursor: 'pointer', flex: 'none' }}>?</button>
+      </span>
+      {open && <span className="small" style={{ color: 'var(--gold2)', marginTop: 4, maxWidth: 420, fontWeight: 400 }}>{help}</span>}
+    </span>
+  );
+}
