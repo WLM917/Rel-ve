@@ -25,6 +25,7 @@ alter table orgs add column if not exists search_key text not null default '';
 alter table orgs add column if not exists convention text not null default 'hcr';
 alter table orgs add column if not exists ratio_target numeric;
 alter table orgs add column if not exists legal jsonb not null default '{}';
+alter table orgs add column if not exists plan text;
 alter table orgs add column if not exists covers_per_server int not null default 25;
 alter table orgs add column if not exists covers_per_cook int not null default 35;
 alter table orgs add column if not exists floor_postes text not null default 'Salle, Bar';

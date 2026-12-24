@@ -1,6 +1,7 @@
 import { checkPassword, clearSession, hashPassword, newToken, setSession } from '@/lib/auth';
 import { one, q, tx } from '@/lib/db';
 import { guard, ok, readBody, str, UserError } from '@/lib/http';
+import { planById } from '@/lib/plans';
 import { DEFAULT_PRESETS, normIdentifier, orgSearchKey } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
@@ -25,8 +26,8 @@ export const POST = guard(async (req) => {
     if (await one('select 1 from users where identifier=$1', [identifier])) throw new UserError('Cette adresse e-mail a déjà un compte.');
     const userId = await tx(async (c) => {
       const org = await c.query(
-        `insert into orgs(name, kind, city, search_key, kiosk_token, presets) values ($1, $2, $3, $4, $5, $6) returning id`,
-        [orgName, kind, city, orgSearchKey(orgName, city, kind), newToken(18), JSON.stringify(DEFAULT_PRESETS)]);
+        `insert into orgs(name, kind, city, search_key, kiosk_token, presets, plan) values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+        [orgName, kind, city, orgSearchKey(orgName, city, kind), newToken(18), JSON.stringify(DEFAULT_PRESETS), planById(b.plan)?.id || null]);
       const u = await c.query(
         `insert into users(org_id, role, name, identifier, password_hash) values ($1, 'manager', $2, $3, $4) returning id`,
         [org.rows[0].id, name, identifier, hashPassword(password)]);

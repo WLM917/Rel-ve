@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { DemoButton } from '@/components/Demo';
-import { INCLUDED, PLANS, rangeLabel, TRIAL_DAYS } from '@/lib/plans';
+import { FREE_PHASE, INCLUDED, PLANS, rangeLabel, TRIAL_DAYS } from '@/lib/plans';
 import { ROLES } from '@/lib/roles';
 
 function BigBell() {
@@ -85,15 +85,15 @@ export default function Home() {
         </section>
         <section id="tarifs" className="stack" style={{ gap: 16, marginTop: 48 }}>
           <div className="stack" style={{ gap: 6 }}>
-            <h2 style={{ font: '400 clamp(28px, 4vw, 40px)/1.1 var(--title)', color: 'var(--gold2)', margin: 0 }}>Un prix par établissement, selon la taille de l'équipe</h2>
-            <div className="soft">Le premier mois est offert ({TRIAL_DAYS} jours). Tout est compris : {INCLUDED.join(', ').toLowerCase()}.</div>
+            <h2 style={{ font: '400 clamp(28px, 4vw, 40px)/1.1 var(--title)', color: 'var(--gold2)', margin: 0 }}>{FREE_PHASE ? 'Une formule selon la taille de l’équipe' : 'Un prix par établissement, selon la taille de l’équipe'}</h2>
+            <div className="soft">{FREE_PHASE ? 'Relève est en phase de test : toutes les formules sont gratuites, sans paiement ni carte bancaire.' : `Le premier mois est offert (${TRIAL_DAYS} jours).`} Tout est compris : {INCLUDED.join(', ').toLowerCase()}.</div>
           </div>
           <div className="feat">
             {PLANS.map((p) => (
               <div className="card stack" key={p.id} style={{ gap: 6 }}>
                 <h3>{p.name}</h3>
                 <div className="soft">{rangeLabel(p)}</div>
-                <div style={{ font: '400 34px var(--title)' }}>{p.price === null ? 'Sur devis' : <>{p.price} €<span className="soft" style={{ font: "400 16px var(--body)" }}> / mois</span></>}</div>
+                <div style={{ font: '400 34px var(--title)' }}>{FREE_PHASE ? <>Gratuit<span className="soft" style={{ font: "400 16px var(--body)" }}> pendant le test</span></> : p.price === null ? 'Sur devis' : <>{p.price} €<span className="soft" style={{ font: "400 16px var(--body)" }}> / mois</span></>}</div>
                 <div className="mute small">{p.pitch}</div>
               </div>
             ))}

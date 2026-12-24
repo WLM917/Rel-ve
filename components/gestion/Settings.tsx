@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { ACTIVITIES } from '@/lib/activity';
-import { INCLUDED, planFor, PLANS, rangeLabel, TRIAL_DAYS } from '@/lib/plans';
+import { FREE_PHASE, INCLUDED, planById, planFor, PLANS, rangeLabel, TRIAL_DAYS } from '@/lib/plans';
 import { api, CopyButton, logout, useAction } from '../ui';
 
 export function Settings() {
@@ -50,7 +50,40 @@ function LegalForm({ org }: any) {
   );
 }
 
+// Phase de test : on choisit sa formule, toutes sont gratuites, aucune zone de paiement.
+function FreePlan({ org, people }: { org: any; people: number }) {
+  const [chosen, setChosen] = useState<string>(org.plan || '');
+  const [saved, setSaved] = useState(false);
+  const a = useAction();
+  const fit = planFor(people), cur = planById(chosen);
+  const pick = (id: string) => a.run(async () => { setChosen(id); await api('/api/manager', { action: 'plan', plan: id }); setSaved(true); setTimeout(() => setSaved(false), 2000); });
+  return (
+    <div className="card stack" style={{ border: '1px solid var(--gold)' }}>
+      <div className="row between">
+        <h3>Ma formule</h3>
+        <span className="pill gold">{org.is_demo ? 'Démo' : 'Gratuit · phase de test'}</span>
+      </div>
+      <div className="soft">Pendant la phase de test, toutes les formules sont gratuites : aucun paiement, aucune carte bancaire. Choisissez simplement celle qui correspond à la taille de votre équipe.</div>
+      <div className="grid2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8 }}>
+        {PLANS.map((p) => (
+          <button key={p.id} type="button" className="card line" disabled={a.busy} aria-pressed={chosen === p.id} onClick={() => pick(p.id)}
+            style={{ padding: '10px 12px', textAlign: 'left', cursor: 'pointer', borderColor: chosen === p.id ? 'var(--gold)' : undefined, background: chosen === p.id ? '#2a2210' : undefined }}>
+            <b>{chosen === p.id ? '✓ ' : ''}{p.name}</b>
+            <div className="mute small">{rangeLabel(p)}</div>
+            <div style={{ color: 'var(--plus)' }}>Gratuit</div>
+          </button>
+        ))}
+      </div>
+      <div className="soft small">Votre équipe compte {people} personne{people > 1 ? 's' : ''} (intérimaires en mission compris).{cur && cur.max !== null && people > cur.max ? ` La formule ${fit.name} correspond mieux à votre équipe.` : !cur ? ` La formule ${fit.name} correspond à votre équipe.` : ''}</div>
+      <div className="err" role="alert">{a.err}</div>
+      {saved && <span className="note">Formule enregistrée.</span>}
+      <div className="mute small">Tout est compris : {INCLUDED.join(', ').toLowerCase()}.</div>
+    </div>
+  );
+}
+
 function Subscription({ org, people }: { org: any; people: number }) {
+  if (FREE_PHASE) return <FreePlan org={org} people={people} />;
   const plan = planFor(people);
   const end = new Date(new Date(org.created_at).getTime() + TRIAL_DAYS * 864e5);
   const inTest = org.is_demo || end.getTime() > Date.now();

@@ -1,4 +1,5 @@
 'use client';
+import { FREE_PHASE, PLANS, rangeLabel } from '@/lib/plans';
 import { ACTIVITIES } from '@/lib/activity';
 import { useState } from 'react';
 import { api, useAction } from './ui';
@@ -25,7 +26,7 @@ export function LoginForm() {
 }
 
 export function SignupForm() {
-  const [f, setF] = useState({ orgName: '', kind: 'Hôtel', city: '', name: '', identifier: '', password: '' });
+  const [f, setF] = useState({ orgName: '', kind: 'Hôtel', city: '', name: '', identifier: '', password: '', plan: '' });
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   const a = useAction();
   return (
@@ -43,6 +44,14 @@ export function SignupForm() {
             <button type="button" key={k} className="chip" aria-pressed={f.kind === k} onClick={() => setF({ ...f, kind: k })}>{k}</button>
           ))}
         </div>
+      </div>
+      <div className="field">Taille de votre équipe : choisissez votre formule
+        <div className="chips">
+          {PLANS.map((p) => (
+            <button type="button" key={p.id} className="chip" aria-pressed={f.plan === p.id} onClick={() => setF({ ...f, plan: p.id })}>{p.name} · {rangeLabel(p).replace('personnes', 'pers.')}</button>
+          ))}
+        </div>
+        <span className="mute small" style={{ fontWeight: 400 }}>{FREE_PHASE ? 'Toutes les formules sont gratuites pendant la phase de test : aucun paiement, aucune carte bancaire.' : 'Vous pourrez changer de formule à tout moment.'}</span>
       </div>
       <label className="field" htmlFor="su-name">Votre nom
         <input id="su-name" className="input" autoComplete="name" value={f.name} onChange={set('name')} required maxLength={80} />

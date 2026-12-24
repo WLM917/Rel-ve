@@ -5,6 +5,7 @@ import { sessionsFor } from '@/lib/hours';
 import { asConvention, checkReal, checkWeek, CONVENTIONS, holidayOf, splitWeek } from '@/lib/rules';
 import { activityOf, splitPostes } from '@/lib/activity';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
+import { planById } from '@/lib/plans';
 import { sendPush } from '@/lib/push';
 import {
   addDays, contractMinutes, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
@@ -321,7 +322,7 @@ export const GET = guard(async (req) => {
     case 'settings':
       ownerOnly(c);
       return ok({
-        org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo, convention, ratio_target, legal from orgs where id = $1', [c.org]),
+        org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo, convention, ratio_target, legal, plan from orgs where id = $1', [c.org]),
         conventions: CONVENTIONS,
         people: await peopleCount(c.org),
       });
@@ -630,6 +631,14 @@ export const POST = guard(async (req) => {
       await q(
         `update orgs set name = $1, kind = $2, housekeeping_poste = $3, min_depart = $4, min_recouche = $5, work_minutes = $6, presets = $7, city = $8, search_key = $9
           where id = $10`, [name, kind, hk, md, mr, wm, JSON.stringify(presets), city, orgSearchKey(name, city, kind), org]);
+      return ok();
+    }
+
+    case 'plan': {
+      ownerOnly(c);
+      const p = planById(b.plan);
+      if (!p) throw new UserError('Choisissez une formule.');
+      await q('update orgs set plan = $1 where id = $2', [p.id, org]);
       return ok();
     }
 

@@ -2,6 +2,10 @@
 // Pour changer un prix ou une tranche, il suffit de modifier ce tableau.
 export const TRIAL_DAYS = 30;
 
+// Phase de test : on choisit sa formule, mais toutes sont gratuites et rien ne se paie
+// (pas de prix affiché, pas de paiement). Pour remettre les prix plus tard : passer à false.
+export const FREE_PHASE = true;
+
 export type Plan = { id: string; name: string; max: number | null; price: number | null; pitch: string };
 
 export const PLANS: Plan[] = [
@@ -18,6 +22,8 @@ export const INCLUDED = [
   'Messagerie d’équipe',
   'Effectif et intérimaires',
 ];
+
+export const planById = (id: unknown) => PLANS.find((p) => p.id === id) || null;
 
 export function planFor(people: number): Plan {
   return PLANS.find((p) => p.max === null || people <= p.max)!;
