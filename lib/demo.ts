@@ -10,13 +10,18 @@ export type DemoKind = 'hotel' | 'restaurant';
 // Une personne de l'établissement inventé : [nom, poste, contrat, semaine type, code badgeuse]
 type Person = [string, string, 'salarie' | 'interim', string, string];
 type Cfg = {
-  org: string; kind: string; team: Person[]; shifts: Record<string, [string, string, string]>;
+  org: string; kind: string; team: Person[]; shifts: Record<string, Shift | Shift[]>;
+  services?: { id: string; label: string; start: string; end: string }[];
+  needs?: (weekday: number) => Record<string, Record<string, number>>;
+  newcomer: { name: string; inDays: number | 'next-monday' };
   lastWeek: Record<string, string>; seen: string[]; leads: Record<string, string[]>; cost: Record<string, number>;
   partTime: Record<string, number>; minor?: string; ca: number[]; ratio: number;
   occupancy: (c: any, org: string, mon: string) => Promise<void>;
   unpublished: { who: string; day: number; to: [string, string, string] } | null;
   messages: (say: Say, x: Ctx) => Promise<void>;
 };
+type Shift = [string, string, string]; // libellé, début, fin
+const shiftsOf = (cfg: Cfg, ch: string): Shift[] => { const x = cfg.shifts[ch]; return !x ? [] : Array.isArray(x[0]) ? (x as Shift[]) : [x as Shift]; };
 type Say = (conv: string, who: string, body: string, ago: string) => Promise<any>;
 type Ctx = { c: any; org: string; manager: string; ids: Record<string, string>; group: (name: string, members: string[]) => Promise<string>; conv: (name: string) => Promise<string>; read: (conv: string, who: string, ago: string) => Promise<any> };
 
@@ -33,6 +38,8 @@ const HOTEL: Cfg = {
   ],
   shifts: { M: ['Matin', '07:00', '14:30'], S: ['Soir', '14:30', '22:00'], N: ['Nuit', '22:00', '05:30'], J: ['Journée', '10:00', '18:00'] },
   lastWeek: { 'Inès Morel': 'MMMSSRS', 'Awa Diallo': 'RMRMMMR' },
+  newcomer: { name: 'Léa Fontaine', inDays: 3 },
+  needs: () => ({ matin: { 'Réception': 1, 'Étages': 2 }, soir: { 'Réception': 1 }, nuit: { 'Réception': 1 } }),
   seen: ['Hugo Perrin', 'Chloé Martin', 'Awa Diallo', 'Thomas Girard'],
   leads: { 'Awa Diallo': ['Étages'] },
   cost: { 'Inès Morel': 17.5, 'Hugo Perrin': 18.4, 'Chloé Martin': 16.8, 'Awa Diallo': 21, 'Léa Fontaine': 16.2, 'Fatou Camara': 24, 'Thomas Girard': 28.5 },
@@ -56,44 +63,69 @@ const HOTEL: Cfg = {
   },
 };
 
-// Restaurant inventé. Thomas finit samedi à 23 h 30 et reprend dimanche à 9 h 30 :
-// Relève signale qu'il n'a pas ses 11 heures de repos (l'exemple classique).
+// Restaurant inventé, qui travaille en deux services (midi et soir, avec des coupures).
+// Thomas finit samedi à 23 h 45 et reprend dimanche à 9 h : Relève signale qu'il n'a pas ses 11 heures de repos.
+const MIDI: Shift = ['Midi', '10:45', '15:30'], SOIR: Shift = ['Soir', '18:15', '23:45'];
+const per = (week: number[], fri: number, sat: number, sun: number) => (d: number) => (d < 4 ? week[d] : [fri, sat, sun][d - 4]);
+const RESTAURANT_NEEDS: Record<string, [ReturnType<typeof per>, ReturnType<typeof per>]> = {
+  // poste : [midi, soir], du lundi au dimanche
+  Manager: [per([1, 1, 1, 1], 1, 1, 1), per([1, 1, 1, 1], 2, 2, 1)],
+  Serveur: [per([1, 1, 1, 1], 1, 2, 2), per([1, 1, 1, 1], 3, 3, 2)],
+  Runner: [per([1, 1, 1, 1], 1, 1, 1), per([1, 1, 1, 1], 2, 2, 1)],
+  Bar: [per([0, 0, 0, 0], 0, 0, 1), per([0, 0, 0, 0], 1, 1, 1)],
+  'Chef de cuisine': [per([0, 0, 0, 0], 0, 1, 1), per([0, 0, 0, 0], 1, 1, 0)],
+  Cuisinier: [per([1, 1, 1, 1], 2, 1, 2), per([1, 1, 1, 1], 2, 2, 1)],
+  Plongeur: [per([1, 1, 1, 1], 1, 1, 1), per([1, 1, 1, 1], 1, 1, 1)],
+};
 const RESTAURANT: Cfg = {
   org: 'Brasserie Sérénade', kind: 'Restaurant',
+  // M = midi, S = soir, C = coupure (midi + soir), R = repos
   team: [
-    ['Nadia Belkacem', 'Salle', 'salarie', 'RRMMSSS', '2468'],
-    ['Julien Roche', 'Cuisine', 'salarie', 'SRRMMSS', '1357'],
-    ['Inès Morel', 'Salle', 'salarie', 'SSRRMSS', '2580'],
-    ['Hugo Perrin', 'Salle', 'salarie', 'RMMRMMM', '3141'],
-    ['Yanis Haddad', 'Runner', 'salarie', 'SSRRSSS', '9024'],
-    ['Chloé Martin', 'Bar', 'salarie', 'RRRRSSS', '4826'],
-    ['Fatou Camara', 'Salle', 'interim', 'RRMMMSS', '7350'],
-    ['Thomas Girard', 'Cuisine', 'salarie', 'RRMMMSM', '8462'],
-    ['Mamadou Sy', 'Cuisine', 'salarie', 'MMRRMMM', '6093'],
-    ['Léo Petit', 'Plonge', 'salarie', 'PPPRRPP', '5719'],
+    ['Nadia Belkacem', 'Manager', 'salarie', 'CCRRSSC', '2468'],
+    ['Marc Lefèvre', 'Manager', 'salarie', 'RRCCCSR', '1793'],
+    ['Julien Roche', 'Chef de cuisine', 'salarie', 'RRCSSCM', '1357'],
+    ['Inès Morel', 'Serveur', 'salarie', 'SSRRCSC', '2580'],
+    ['Hugo Perrin', 'Serveur', 'salarie', 'MMCCRCR', '3141'],
+    ['Sarah Lopez', 'Serveur', 'salarie', 'RRRRRRR', '6620'],
+    ['Fatou Camara', 'Serveur', 'interim', 'RRRSSCC', '7350'],
+    ['Yanis Haddad', 'Runner', 'salarie', 'CCRRCSR', '9024'],
+    ['Kévin Moreau', 'Runner', 'salarie', 'RRCCSSS', '4471'],
+    ['Chloé Martin', 'Bar', 'salarie', 'RRRRSSC', '4826'],
+    ['Thomas Girard', 'Cuisinier', 'salarie', 'RRCCSSE', '8462'],
+    ['Mamadou Sy', 'Cuisinier', 'salarie', 'CCRRCRS', '6093'],
+    ['Amine Bensaïd', 'Cuisinier', 'salarie', 'RRSSMCM', '5308'],
+    ['Léo Petit', 'Plongeur', 'salarie', 'PPPRRPP', '5719'],
+    ['Ibrahim Koné', 'Plongeur', 'salarie', 'SSRCCSR', '3986'],
   ],
-  shifts: { M: ['Midi', '09:30', '17:00'], S: ['Soir', '16:00', '23:30'], P: ['Midi court', '10:30', '14:30'] },
-  lastWeek: { 'Inès Morel': 'SSRRMMS' },
-  seen: ['Nadia Belkacem', 'Julien Roche', 'Hugo Perrin', 'Thomas Girard', 'Mamadou Sy', 'Chloé Martin'],
-  leads: { 'Nadia Belkacem': ['Salle', 'Bar', 'Runner'], 'Julien Roche': ['Cuisine', 'Plonge'] },
-  cost: { 'Nadia Belkacem': 22.5, 'Julien Roche': 27, 'Inès Morel': 17.2, 'Hugo Perrin': 17.8, 'Yanis Haddad': 16.4, 'Chloé Martin': 16.9, 'Fatou Camara': 23.5, 'Thomas Girard': 19.5, 'Mamadou Sy': 18, 'Léo Petit': 9.8 },
-  partTime: { 'Chloé Martin': 21, 'Léo Petit': 17.5 },
-  minor: 'Léo Petit',
-  ca: [2240, 2660, 3080, 3360, 5320, 7280, 4760], ratio: 32,
-  occupancy: async (c, org, mon) => {
-    const COVERS = [80, 95, 110, 120, 190, 260, 170];
-    await c.query("update orgs set covers_per_server = 35, covers_per_cook = 90, floor_postes = 'Salle, Bar, Runner', kitchen_postes = 'Cuisine' where id = $1", [org]);
-    for (let i = 0; i < 7; i++) await c.query('insert into occupancy(org_id, day, covers) values ($1, $2, $3)', [org, addDays(mon, i), COVERS[i]]);
+  shifts: { M: MIDI, S: SOIR, C: [MIDI, SOIR], E: ['Ouverture', '09:00', '15:30'], P: ['Midi court', '11:00', '15:00'] },
+  services: [{ id: 'midi', label: 'Midi', start: '10:45', end: '15:30' }, { id: 'soir', label: 'Soir', start: '18:15', end: '23:45' }],
+  needs: (d) => {
+    const out: Record<string, Record<string, number>> = { midi: {}, soir: {} };
+    for (const [poste, [midi, soir]] of Object.entries(RESTAURANT_NEEDS)) { out.midi[poste] = midi(d); out.soir[poste] = soir(d); }
+    return out;
   },
-  unpublished: { who: 'Hugo Perrin', day: 3, to: ['Midi', '09:30', '17:00'] },
+  lastWeek: {},
+  newcomer: { name: 'Sarah Lopez', inDays: 'next-monday' },
+  seen: ['Nadia Belkacem', 'Marc Lefèvre', 'Julien Roche', 'Hugo Perrin', 'Thomas Girard', 'Mamadou Sy', 'Chloé Martin', 'Kévin Moreau'],
+  leads: { 'Nadia Belkacem': ['Serveur', 'Runner', 'Bar'], 'Marc Lefèvre': ['Serveur', 'Runner', 'Bar'], 'Julien Roche': ['Cuisinier', 'Plongeur'] },
+  cost: {
+    'Nadia Belkacem': 22.5, 'Marc Lefèvre': 22, 'Julien Roche': 27, 'Inès Morel': 17.2, 'Hugo Perrin': 17.8, 'Sarah Lopez': 16.8, 'Fatou Camara': 23.5,
+    'Yanis Haddad': 16.4, 'Kévin Moreau': 16.4, 'Chloé Martin': 16.9, 'Thomas Girard': 19.5, 'Mamadou Sy': 18, 'Amine Bensaïd': 18.2, 'Léo Petit': 9.8, 'Ibrahim Koné': 15.9,
+  },
+  partTime: { 'Chloé Martin': 21, 'Léo Petit': 20 },
+  minor: 'Léo Petit',
+  ca: [2900, 2800, 3300, 3500, 5600, 7400, 5200], ratio: 32,
+  occupancy: async () => {},
+  // Brouillon pas encore publié : Hugo ajouté vendredi soir (il manquait un serveur), mais il n'aurait plus qu'un jour de repos.
+  unpublished: { who: 'Hugo Perrin', day: 4, to: SOIR },
   messages: async (say, { manager, ids, group, conv }) => {
     const annonces = await conv('Annonces'), equipe = await conv("Toute l'équipe");
-    const cuisine = await group('Cuisine', [manager, ids['Julien Roche'], ids['Thomas Girard'], ids['Mamadou Sy'], ids['Léo Petit']]);
-    await say(annonces, manager, 'Bonjour à tous ! Samedi soir on attend 260 couverts (un groupe de 40 à 20 h). Briefing à 17 h 30, merci d’être à l’heure.', '3 hours');
+    const cuisine = await group('Cuisine', [manager, ids['Julien Roche'], ids['Thomas Girard'], ids['Mamadou Sy'], ids['Amine Bensaïd'], ids['Léo Petit'], ids['Ibrahim Koné']]);
+    await say(annonces, manager, 'Bonjour à tous ! Samedi soir on attend 260 couverts (un groupe de 40 à 20 h). Briefing à 17 h 45, merci d’être à l’heure.', '3 hours');
     await say(equipe, ids['Inès Morel'], "Quelqu'un peut échanger son service de vendredi midi avec moi ? J'ai un rendez-vous.", '2 hours');
-    await say(equipe, ids['Hugo Perrin'], 'Moi je peux, je prends ton midi et tu prends mon dimanche.', '1 hour 50 minutes');
-    await say(equipe, ids['Inès Morel'], 'Merci Hugo, je demande à Nadia de valider !', '1 hour 45 minutes');
-    await say(cuisine, ids['Julien Roche'], 'Livraison du poisson demain 8 h 30, Mamadou tu la réceptionnes ?', '40 minutes');
+    await say(equipe, ids['Kévin Moreau'], 'Moi je peux, je prends ton midi et tu prends mon dimanche soir.', '1 hour 50 minutes');
+    await say(equipe, ids['Inès Morel'], 'Merci Kévin, je demande à Nadia de valider !', '1 hour 45 minutes');
+    await say(cuisine, ids['Julien Roche'], 'Livraison du poisson demain 9 h, Mamadou tu la réceptionnes ?', '40 minutes');
     await say(cuisine, ids['Mamadou Sy'], 'Ok chef, je serai là.', '35 minutes');
   },
 };
@@ -114,7 +146,11 @@ export async function createDemo(kind: DemoKind = 'hotel') {
     const legal = { company: `SAS ${cfg.org} (démo)`, siret: '12345678900011', address: '1 rue de la Démo, 75001 Paris', naf: kind === 'hotel' ? '5510Z' : '5610A', signer: 'Karim Benali, directeur', retraite: 'Caisse de retraite (exemple)', prevoyance: '' };
     const org = (await c.query(
       `insert into orgs(name, kind, city, kiosk_token, presets, is_demo, legal) values ($1, $2, 'Paris', $3, $4, true, $5) returning id`,
-      [cfg.org, cfg.kind, newToken(18), JSON.stringify(kind === 'hotel' ? DEFAULT_PRESETS : Object.values(cfg.shifts).map(([label, start, end]) => ({ label, start, end }))), legal])).rows[0].id;
+      [cfg.org, cfg.kind, newToken(18), JSON.stringify(kind === 'hotel' ? DEFAULT_PRESETS : [MIDI, SOIR].map(([label, start, end]) => ({ label, start, end }))), legal])).rows[0].id;
+    if (cfg.services) await c.query('update orgs set services = $1 where id = $2', [JSON.stringify(cfg.services), org]);
+    // Les besoins de la semaine type, fixés par la direction : combien de personnes par poste et par service.
+    if (cfg.needs) for (let w = 0; w < 7; w++) for (const [svc, byPoste] of Object.entries(cfg.needs(w))) for (const [poste, n] of Object.entries(byPoste))
+      if (n > 0) await c.query('insert into staff_needs(org_id, scope, service, poste, n) values ($1, $2, $3, $4, $5)', [org, `w${w}`, svc, poste, n]);
     const manager = (await c.query(`insert into users(org_id, role, name) values ($1, 'manager', 'Karim Benali') returning id`, [org])).rows[0].id;
     // Une demande pour rejoindre l'équipe, pour voir le parcours côté responsable.
     await c.query(
@@ -149,9 +185,7 @@ export async function createDemo(kind: DemoKind = 'hotel') {
       for (const [name, , , normal] of cfg.team) {
         const pat = week === prev && cfg.lastWeek[name] ? cfg.lastWeek[name] : normal;
         [...pat].forEach((ch, i) => {
-          if (ch === 'R') return;
-          const [label, start, end] = cfg.shifts[ch];
-          u.push(ids[name]); d.push(addDays(week, i)); s.push(start); e.push(end); l.push(label);
+          for (const [label, start, end] of shiftsOf(cfg, ch)) { u.push(ids[name]); d.push(addDays(week, i)); s.push(start); e.push(end); l.push(label); }
         });
       }
     }
@@ -162,7 +196,8 @@ export async function createDemo(kind: DemoKind = 'hotel') {
 
     // Notifications de la semaine : une partie de l'équipe a déjà cliqué sur « J'ai vu ».
     for (const [name, , , pat] of cfg.team) {
-      const lines = [...pat].map((ch, i) => (ch === 'R' ? null : `${shortDay(addDays(mon, i))} : ${cfg.shifts[ch][1]}–${cfg.shifts[ch][2]}`)).filter(Boolean);
+      const lines = [...pat].map((ch, i) => (ch === 'R' ? null : `${shortDay(addDays(mon, i))} : ${shiftsOf(cfg, ch).map((x) => `${x[1]}–${x[2]}`).join(' et ')}`)).filter(Boolean);
+      if (!lines.length) continue;
       await c.query(
         `insert into notifications(org_id, user_id, week_start, title, body, seen_at) values ($1, $2, $3, $4, $5, $6)`,
         [org, ids[name], mon, `Votre planning ${weekLabel(mon)} est disponible`, lines.join('\n'), cfg.seen.includes(name) ? new Date() : null]);
@@ -179,20 +214,20 @@ export async function createDemo(kind: DemoKind = 'hotel') {
 
     await cfg.occupancy(c, org, mon);
 
-    // Les pointages déjà passés, avec une pause de 30 minutes.
+    // Les pointages déjà passés (à quelques minutes près), avec une pause de 30 minutes dans les services de 6 h ou plus.
     await c.query(`
       with s as (
         select user_id,
-               ((day::text || ' ' || p_start)::timestamp at time zone 'Europe/Paris') + make_interval(mins => (floor(random() * 9) - 4)::int) as t0,
+               ((day::text || ' ' || p_start)::timestamp at time zone 'Europe/Paris') + make_interval(mins => floor(random() * 5)::int) as t0,
                (((case when p_end <= p_start then day + 1 else day end)::text || ' ' || p_end)::timestamp at time zone 'Europe/Paris')
-                 + make_interval(mins => (floor(random() * 9) - 2)::int) as t3
+                 - make_interval(mins => floor(random() * 5)::int) as t3
           from shifts where org_id = $1 and p_on
       )
       insert into clock_events(org_id, user_id, kind, at)
       select $1, s.user_id, k.kind, k.at from s, lateral (values
         ('start', s.t0), ('pause_start', s.t0 + interval '3 hours'), ('pause_end', s.t0 + interval '3 hours 30 minutes'), ('end', s.t3)
       ) as k(kind, at)
-      where k.at < now() and s.t0 > now() - interval '9 days'`, [org]);
+      where k.at < now() and s.t0 > now() - interval '9 days' and (k.kind not like 'pause%' or s.t3 - s.t0 >= interval '6 hours')`, [org]);
 
     // Le dossier d'embauche : dates d'embauche, DPAE faites, un nouveau à déclarer, un contrat à signer.
     await c.query("update users set created_at = now() - interval '30 days' where org_id = $1", [org]);
@@ -204,8 +239,9 @@ export async function createDemo(kind: DemoKind = 'hotel') {
         `update users set hire_date = $1, dpae_at = $2, onboarding = $3 where id = $4`,
         [hire, contract === 'interim' ? null : addDays(hire, -2), { registre: addDays(hire, 1), mutuelle: addDays(hire, 1), ...(n % 3 ? { vip: addDays(hire, 10) } : {}) }, ids[name]]);
     }
-    const newcomer = kind === 'hotel' ? 'Léa Fontaine' : 'Yanis Haddad';
-    await c.query("update users set hire_date = $1, dpae_at = null, onboarding = '{}' where id = $2", [addDays(t0, 3), ids[newcomer]]);
+    const nc = cfg.newcomer;
+    await c.query("update users set hire_date = $1, dpae_at = null, onboarding = '{}' where id = $2",
+      [nc.inDays === 'next-monday' ? addDays(mon, 7) : addDays(t0, nc.inDays), ids[nc.name]]);
     const body = buildContract('cdi', { poste: cfg.team.find((p) => p[0] === 'Inès Morel')![1], start: addDays(t0, -40 - 53), weeklyHours: 35, hourly: '12,40', trial: '2 mois' },
       { name: 'Inès Morel' }, { name: cfg.org, city: 'Paris', convention: 'hcr' }, legal);
     const { createHash } = await import('crypto');

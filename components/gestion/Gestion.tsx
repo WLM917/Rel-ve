@@ -18,7 +18,7 @@ const DOT = { marginLeft: 6, background: 'var(--minus)', color: '#fff', border: 
 export type Scope = { owner: boolean; name: string; label: string; housekeeping: boolean };
 
 export function Gestion({ orgName, demo, scope }: { orgName: string; demo?: DemoInfo | null; scope: Scope }) {
-  const tabs = TABS.filter(([k]) => ((k !== 'reglages' && k !== 'pilotage') || scope.owner) && (k !== 'effectif' || scope.housekeeping));
+  const tabs = TABS.filter(([k]) => ((k !== 'reglages' && k !== 'pilotage') || scope.owner) );
   const [tab, setTabState] = useState<Tab>('planning');
   const [start, setStart] = useState(mondayOf(today()));
   const unread = useUnread();

@@ -42,6 +42,7 @@ export function weekLabel(start: string) {
   return `du ${sameMonth ? Number(start.slice(8)) : dayMonth(start)} au ${dayMonth(end)}`;
 }
 
+export const toMin = (t: string) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
 export const weekDays = (start: string) => Array.from({ length: 7 }, (_, i) => addDays(start, i));
 
 export function shiftMinutes(s: string, e: string) {

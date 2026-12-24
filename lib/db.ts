@@ -26,6 +26,7 @@ alter table orgs add column if not exists convention text not null default 'hcr'
 alter table orgs add column if not exists ratio_target numeric;
 alter table orgs add column if not exists legal jsonb not null default '{}';
 alter table orgs add column if not exists plan text;
+alter table orgs add column if not exists services jsonb;
 alter table orgs add column if not exists covers_per_server int not null default 25;
 alter table orgs add column if not exists covers_per_cook int not null default 35;
 alter table orgs add column if not exists floor_postes text not null default 'Salle, Bar';
@@ -167,6 +168,15 @@ create table if not exists revenue (
   forecast numeric,
   actual numeric,
   primary key (org_id, day)
+);
+-- Besoins en personnel : combien de personnes par poste et par service, pour un jour de la semaine type (w0 = lundi) ou une date précise.
+create table if not exists staff_needs (
+  org_id uuid not null references orgs(id) on delete cascade,
+  scope text not null,
+  service text not null,
+  poste text not null,
+  n int not null,
+  primary key (org_id, scope, service, poste)
 );
 create table if not exists documents (
   id uuid primary key default gen_random_uuid(),
