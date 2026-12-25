@@ -86,3 +86,47 @@ export function InviteForm({ token }: { token: string }) {
     </form>
   );
 }
+
+/** Lien d'inscription de l'équipe : la personne remplit sa fiche, puis crée son accès. */
+export function SelfSignupForm({ token, postes }: { token: string; postes: string[] }) {
+  const [f, setF] = useState({ name: '', poste: '', weeklyHours: '35', contract: 'salarie', missionStart: '', missionEnd: '', hireDate: '', minor: false });
+  const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
+  const a = useAction();
+  return (
+    <form className="stack" onSubmit={(e) => { e.preventDefault(); a.run(async () => { window.location.href = (await api('/api/equipe', { token, ...f })).to; }); }}>
+      <label className="field" htmlFor="ss-name">Prénom et nom
+        <input id="ss-name" className="input" value={f.name} onChange={set('name')} required maxLength={80} autoComplete="name" />
+      </label>
+      <div className="grid2">
+        <label className="field" htmlFor="ss-poste">Poste
+          <input id="ss-poste" className="input" list="ss-postes" value={f.poste} onChange={set('poste')} required maxLength={40} placeholder="Serveur, Runner, Cuisinier…" />
+          <datalist id="ss-postes">{postes.map((p) => <option key={p} value={p} />)}</datalist>
+        </label>
+        <label className="field" htmlFor="ss-h">Heures par semaine (contrat)
+          <input id="ss-h" className="input" inputMode="decimal" value={f.weeklyHours} onChange={set('weeklyHours')} required maxLength={5} />
+        </label>
+      </div>
+      <div className="chips">
+        <button type="button" className="chip" aria-pressed={f.contract === 'salarie'} onClick={() => setF({ ...f, contract: 'salarie' })}>Salarié</button>
+        <button type="button" className="chip" aria-pressed={f.contract === 'interim'} onClick={() => setF({ ...f, contract: 'interim' })}>Intérimaire</button>
+      </div>
+      {f.contract === 'interim' ? (
+        <div className="grid2">
+          <label className="field" htmlFor="ss-ms">Début de mission<input id="ss-ms" className="input" type="date" value={f.missionStart} onChange={set('missionStart')} required /></label>
+          <label className="field" htmlFor="ss-me">Fin de mission<input id="ss-me" className="input" type="date" value={f.missionEnd} onChange={set('missionEnd')} required /></label>
+        </div>
+      ) : (
+        <label className="field" htmlFor="ss-hd">Date d’embauche (premier jour), si vous la connaissez
+          <input id="ss-hd" className="input" type="date" value={f.hireDate} onChange={set('hireDate')} />
+        </label>
+      )}
+      <label style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+        <input type="checkbox" checked={f.minor} onChange={(e) => setF({ ...f, minor: e.target.checked })} style={{ width: 22, height: 22, flex: 'none' }} />
+        <span>J’ai moins de 18 ans</span>
+      </label>
+      <div className="err" role="alert">{a.err}</div>
+      <button className="btn gold block" disabled={a.busy}>{a.busy ? 'Envoi…' : 'Continuer'}</button>
+      <div className="mute small">Votre fiche apparaît tout de suite chez votre responsable. Ensuite, vous créez votre accès (e-mail ou téléphone et mot de passe).</div>
+    </form>
+  );
+}

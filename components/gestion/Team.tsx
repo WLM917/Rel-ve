@@ -91,8 +91,9 @@ export function Team() {
   const [adding, setAdding] = useState(false);
   const [fresh, setFresh] = useState('');
   const [origin, setOrigin] = useState('');
+  const [teamToken, setTeamToken] = useState<string | null | undefined>(undefined);
   const a = useAction();
-  const load = useCallback(async () => { const r = await api('/api/manager?view=team'); setList(r.team); setReqs(r.requests || []); if (r.me) setMe(r.me); setDirection(r.direction || []); }, []);
+  const load = useCallback(async () => { const r = await api('/api/manager?view=team'); setList(r.team); setReqs(r.requests || []); if (r.me) setMe(r.me); setDirection(r.direction || []); setTeamToken(r.teamToken); }, []);
   useEffect(() => { setOrigin(window.location.origin); load().catch((e) => a.setErr(e.message)); }, [load]);
 
   if (!list) return <p className="mute">{a.err || 'Chargement…'}</p>;
@@ -107,7 +108,8 @@ export function Team() {
       </div>
       {reqs.length > 0 && <Requests requests={reqs} team={list} reload={load} me={me} />}
       {!me.owner && <div className="card line soft small">Vous êtes manager{me.all ? '' : ` de : ${me.postes.join(', ')}`}. Vous voyez et gérez {me.all ? 'toute l’équipe' : 'les personnes de ces postes'}. Les réglages de l'établissement, l'abonnement et la nomination des managers restent au responsable.</div>}
-      <div className="soft">Deux façons de faire entrer quelqu'un : il télécharge l'appli, choisit « Employé ou manager » et cherche votre établissement (sa demande arrive ici), ou vous l'ajoutez vous-même et lui envoyez son lien par SMS ou WhatsApp. Chacun a aussi un code à 4 chiffres pour la badgeuse.</div>
+      {me.owner && teamToken !== undefined && <TeamLink token={teamToken} origin={origin} onChange={setTeamToken} />}
+      <div className="soft small">Vous pouvez aussi créer la fiche vous-même avec « Ajouter une personne » et lui envoyer son lien personnel. Chacun a un code à 4 chiffres pour la badgeuse.</div>
       {adding && (
         <PersonForm ctx={ctx} initial={{ ...blank, poste: !me.all && me.postes.length === 1 ? me.postes[0] : '' }} title="Nouvelle personne" onCancel={() => setAdding(false)}
           onSave={async (f: any) => { const r = await api('/api/manager', { action: 'employee-add', ...f }); setAdding(false); setFresh(r.id); await load(); }} />
@@ -159,8 +161,15 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
     );
   }
   const act = (action: string) => a.run(async () => { await api('/api/manager', { action, id: p.id }); setConfirm(''); await reload(); });
+  const toCheck = p.self_added_at && !p.checked;
   return (
-    <div className={`card stack${fresh ? ' line' : ''}`} style={{ gap: 10, borderColor: fresh ? 'var(--gold)' : undefined }}>
+    <div className={`card stack${fresh || toCheck ? ' line' : ''}`} style={{ gap: 10, borderColor: fresh || toCheck ? 'var(--gold)' : undefined }}>
+      {toCheck && (
+        <div className="row between small" style={{ gap: 8 }}>
+          <span style={{ color: 'var(--gold2)' }}>Nouveau : inscrit lui-même avec le lien d’équipe. Vérifiez son poste et ses heures.</span>
+          <button className="btn small gold" disabled={a.busy} onClick={() => act('employee-checked')}>C’est bon</button>
+        </div>
+      )}
       <div className="row between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
         <div><h3>{p.name}</h3><div className="mute small">{p.poste || 'Poste non indiqué'} · {String(Number(p.weekly_hours)).replace('.', ',')} h par semaine{p.minor ? ' · moins de 18 ans' : ''}</div></div>
         <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
@@ -207,6 +216,42 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
           </div>
         </div>
       )}
+      <div className="err" role="alert">{a.err}</div>
+    </div>
+  );
+}
+
+// Un seul lien pour toute l'équipe : chacun remplit sa fiche lui-même, elle arrive ici tout de suite.
+function TeamLink({ token, origin, onChange }: { token: string | null; origin: string; onChange: (t: string | null) => void }) {
+  const [confirm, setConfirm] = useState<'' | 'renew' | 'off'>('');
+  const a = useAction();
+  const link = token ? `${origin}/equipe/${token}` : '';
+  const op = (o: string) => a.run(async () => { onChange((await api('/api/manager', { action: 'team-link', op: o })).teamToken); setConfirm(''); });
+  return (
+    <div className="card line stack" style={{ gap: 10 }}>
+      <h3>Lien d’inscription de l’équipe</h3>
+      <div className="soft small">Envoyez ce lien dans le groupe de l’équipe : chacun remplit sa fiche, elle apparaît ici tout de suite, puis il crée son accès.</div>
+      {token ? (
+        <>
+          <div className="input" style={{ display: 'flex', alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', fontSize: 14 }}>{link}</div>
+          <div className="row">
+            <CopyButton text={link} label="Copier le lien" className="btn gold small" />
+            <button className="btn small" onClick={async () => {
+              const text = `Pour voir ton planning sur Relève, remplis ta fiche ici : ${link}`;
+              if (navigator.share) { try { await navigator.share({ text }); } catch { /* annulé */ } }
+              else { try { await navigator.clipboard.writeText(text); } catch { window.prompt('Copiez ce message :', text); } }
+            }}>Partager</button>
+            {!confirm && <><button className="btn small" onClick={() => setConfirm('renew')}>Nouveau lien</button><button className="btn small" onClick={() => setConfirm('off')}>Désactiver</button></>}
+          </div>
+          {confirm && (
+            <div className="row small" style={{ gap: 8 }}>
+              <span className="warn">{confirm === 'renew' ? 'L’ancien lien ne marchera plus.' : 'Plus personne ne pourra s’inscrire avec ce lien.'}</span>
+              <button className="btn small danger" disabled={a.busy} onClick={() => op(confirm)}>{confirm === 'renew' ? 'Créer un nouveau lien' : 'Désactiver'}</button>
+              <button className="btn small" onClick={() => setConfirm('')}>Annuler</button>
+            </div>
+          )}
+        </>
+      ) : <div className="row"><button className="btn gold small" disabled={a.busy} onClick={() => op('create')}>Créer le lien</button></div>}
       <div className="err" role="alert">{a.err}</div>
     </div>
   );

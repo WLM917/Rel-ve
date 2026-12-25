@@ -227,7 +227,7 @@ async function peopleCount(orgId: string) {
 async function team(c: Ctx) {
   const rows = await q<any>(
     `select id, name, poste, contract, mission_start, mission_end, weekly_hours, badge_pin, invite_token,
-            (password_hash is not null) as activated, is_lead, lead_postes, hourly_cost, minor, hire_date, dpae_at, dpae_ref, onboarding,
+            (password_hash is not null) as activated, is_lead, lead_postes, hourly_cost, minor, hire_date, dpae_at, dpae_ref, onboarding, self_added_at, checked,
             (select count(*)::int from documents d where d.user_id = users.id) as docs,
             (select status from contracts k where k.user_id = users.id and k.status <> 'cancelled' order by k.created_at desc limit 1) as contract_status
        from users where org_id = $1 and role = 'employee' and active order by name`, [c.org]);
@@ -358,8 +358,13 @@ export const GET = guard(async (req) => {
       team: await team(c), requests: await requests(c.org),
       direction: await q("select id, name from users where org_id = $1 and role = 'manager' and active order by created_at", [c.org]),
       me: { id: c.u.id, owner: c.owner, all: c.all, postes: c.u.lead_postes || [] },
+      // Le lien d'inscription de l'équipe : seule la direction le voit et le gère.
+      teamToken: c.owner ? (await one<{ team_token: string | null }>('select team_token from orgs where id = $1', [c.org]))?.team_token ?? null : undefined,
     });
-    case 'pending': return ok({ pending: (await requests(c.org)).length });
+    case 'pending': {
+      const fresh = (await q<any>("select id, poste from users where org_id = $1 and role = 'employee' and active and not checked", [c.org])).filter((r) => sees(c, r)).length;
+      return ok({ pending: (await requests(c.org)).length + fresh });
+    }
     case 'effectif': return ok(await effectifView(c, start));
     case 'hours': return ok(await hoursView(c, start));
     case 'pilotage': return ok(await pilotageView(c, start));
@@ -531,9 +536,25 @@ export const POST = guard(async (req) => {
       return ok({ id: (e as any).id });
     }
 
+    case 'team-link': {
+      ownerOnly(c);
+      if (b.op === 'off') await q('update orgs set team_token = null where id = $1', [org]);
+      else if (b.op === 'renew' || b.op === 'create') await q('update orgs set team_token = $1 where id = $2', [newToken(), org]);
+      else throw new UserError('Action inconnue.');
+      return ok({ teamToken: (await one<{ team_token: string | null }>('select team_token from orgs where id = $1', [org]))?.team_token ?? null });
+    }
+
+    case 'employee-checked': {
+      const e = await employeeOf(c, b.id);
+      notOtherLead(c, e);
+      await q('update users set checked = true where id = $1', [e.id]);
+      return ok();
+    }
+
     case 'employee-update': {
       const e = await employeeOf(c, b.id);
       notOtherLead(c, e);
+      await q('update users set checked = true where id = $1', [e.id]);
       const f = employeeFields(b);
       if (normPoste(f.poste) !== normPoste(e.poste)) checkPoste(c, f.poste);
       if (c.owner && 'lead' in b) {
