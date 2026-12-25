@@ -1,5 +1,6 @@
 'use client';
 import { FREE_PHASE, PLANS, rangeLabel } from '@/lib/plans';
+import { AddressField, type Place } from './AddressField';
 import { ACTIVITIES } from '@/lib/activity';
 import { useState } from 'react';
 import { api, useAction } from './ui';
@@ -26,18 +27,18 @@ export function LoginForm() {
 }
 
 export function SignupForm() {
-  const [f, setF] = useState({ orgName: '', kind: 'Hôtel', city: '', name: '', identifier: '', password: '', plan: '' });
+  const [f, setF] = useState({ orgName: '', kind: 'Hôtel', name: '', identifier: '', password: '', plan: '' });
+  const [address, setAddress] = useState('');
+  const [place, setPlace] = useState<Place | null>(null);
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   const a = useAction();
   return (
-    <form className="stack" onSubmit={(e) => { e.preventDefault(); a.run(async () => go((await api('/api/auth', { action: 'signup', ...f })).role)); }}>
+    <form className="stack" onSubmit={(e) => { e.preventDefault(); a.run(async () => go((await api('/api/auth', { action: 'signup', ...f, address, place })).role)); }}>
       <label className="field" htmlFor="su-org">Nom de l'établissement
         <input id="su-org" className="input" value={f.orgName} onChange={set('orgName')} required maxLength={80} />
       </label>
-      <label className="field" htmlFor="su-city">Ville
-        <input id="su-city" className="input" autoComplete="address-level2" value={f.city} onChange={set('city')} required maxLength={60} />
-      </label>
-      <div className="mute small" style={{ marginTop: -6 }}>Vos employés chercheront votre établissement par son nom et sa ville.</div>
+      <AddressField id="su-addr" label="Adresse de l'établissement" text={address} place={place} required
+        onChange={(t, p) => { setAddress(t); setPlace(p); }} hint="Vos employés trouveront votre établissement par son nom et sa ville." />
       <div className="field">Votre activité
         <div className="chips">
           {ACTIVITIES.map((k) => (

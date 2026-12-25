@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { ACTIVITIES } from '@/lib/activity';
+import { AddressField, type Place } from '../AddressField';
 import { FREE_PHASE, INCLUDED, planById, planFor, PLANS, rangeLabel, TRIAL_DAYS } from '@/lib/plans';
 import { api, CopyButton, logout, useAction } from '../ui';
 
@@ -134,7 +135,9 @@ function Subscription({ org, people }: { org: any; people: number }) {
 function SettingsForm({ org, origin, reload }: any) {
   const [name, setName] = useState(org.name);
   const [kind, setKind] = useState(org.kind);
-  const [city, setCity] = useState(org.city || '');
+  const [address, setAddress] = useState<string>(org.address || org.city || '');
+  const [place, setPlace] = useState<Place | null>(null);
+  const [addrChanged, setAddrChanged] = useState(false);
   const [convention, setConvention] = useState(org.convention || 'hcr');
   const [ratio, setRatio] = useState(org.ratio_target == null ? '' : String(org.ratio_target).replace('.', ','));
   const [presets, setPresets] = useState<any[]>(org.presets || []);
@@ -169,7 +172,7 @@ function SettingsForm({ org, origin, reload }: any) {
       </div>
 
       <form className="card stack" onSubmit={(e) => { e.preventDefault(); a.run(async () => {
-        await api('/api/manager', { action: 'settings', name, kind, city, presets, convention, ratioTarget: ratio, minDepart: org.min_depart, minRecouche: org.min_recouche, workMinutes: org.work_minutes, housekeepingPoste: org.housekeeping_poste });
+        await api('/api/manager', { action: 'settings', name, kind, ...(addrChanged ? { address, place } : {}), presets, convention, ratioTarget: ratio, minDepart: org.min_depart, minRecouche: org.min_recouche, workMinutes: org.work_minutes, housekeepingPoste: org.housekeeping_poste });
         setSaved(true); setTimeout(() => setSaved(false), 2500);
       }); }}>
         <h3>L'établissement</h3>
@@ -177,8 +180,9 @@ function SettingsForm({ org, origin, reload }: any) {
           <label className="field" htmlFor="st-n">Nom<input id="st-n" className="input" value={name} onChange={(e) => setName(e.target.value)} required maxLength={80} /></label>
           <label className="field" htmlFor="st-k">Activité<input id="st-k" className="input" list="st-kinds" value={kind} onChange={(e) => setKind(e.target.value)} maxLength={30} />
             <datalist id="st-kinds">{ACTIVITIES.map((x) => <option key={x} value={x} />)}</datalist></label>
-          <label className="field" htmlFor="st-c">Ville<input id="st-c" className="input" value={city} onChange={(e) => setCity(e.target.value)} maxLength={60} /></label>
         </div>
+        <AddressField id="st-addr" label="Adresse" text={address} place={place} onChange={(t, p) => { setAddress(t); setPlace(p); setAddrChanged(true); }}
+          hint={addrChanged ? '' : org.city ? `Ville : ${org.city}` : ''} />
         <h3 style={{ marginTop: 6 }}>Règles du temps de travail</h3>
         <div className="grid2">
           <label className="field" htmlFor="st-conv">Règles appliquées

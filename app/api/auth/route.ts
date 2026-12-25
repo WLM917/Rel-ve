@@ -1,6 +1,7 @@
 import { checkPassword, clearSession, hashPassword, newToken, setSession } from '@/lib/auth';
 import { one, q, tx } from '@/lib/db';
 import { guard, ok, readBody, str, UserError } from '@/lib/http';
+import { cleanPlace, placeFromText } from '@/lib/address';
 import { planById } from '@/lib/plans';
 import { DEFAULT_PRESETS, normIdentifier, orgSearchKey } from '@/lib/util';
 
@@ -16,7 +17,12 @@ export const POST = guard(async (req) => {
   const action = b.action;
 
   if (action === 'signup') {
-    const orgName = str(b.orgName, 80), name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', city = str(b.city, 60);
+    const orgName = str(b.orgName, 80), name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel';
+    // L'adresse choisie dans la liste ; sinon celle tapée telle quelle (ou, ancien formulaire, la ville seule).
+    const place = cleanPlace(b.place) || (str(b.address, 200) ? await placeFromText(str(b.address, 200)) : null)
+      || (str(b.city, 60) ? { label: '', street: '', postcode: '', city: str(b.city, 60), citycode: '', lat: null, lon: null } : null);
+    if (!place) throw new UserError("Indiquez l'adresse de l'établissement, avec le code postal et la ville.");
+    const city = place.city;
     const identifier = normIdentifier(b.identifier);
     const password = String(b.password || '');
     if (!orgName || !name) throw new UserError("Indiquez le nom de l'établissement et votre nom.");
@@ -26,8 +32,9 @@ export const POST = guard(async (req) => {
     if (await one('select 1 from users where identifier=$1', [identifier])) throw new UserError('Cette adresse e-mail a déjà un compte.');
     const userId = await tx(async (c) => {
       const org = await c.query(
-        `insert into orgs(name, kind, city, search_key, kiosk_token, presets, plan) values ($1, $2, $3, $4, $5, $6, $7) returning id`,
-        [orgName, kind, city, orgSearchKey(orgName, city, kind), newToken(18), JSON.stringify(DEFAULT_PRESETS), planById(b.plan)?.id || null]);
+        `insert into orgs(name, kind, city, search_key, kiosk_token, presets, plan, address, postcode, lat, lon) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) returning id`,
+        [orgName, kind, city, orgSearchKey(orgName, `${city} ${place.postcode}`, kind), newToken(18), JSON.stringify(DEFAULT_PRESETS), planById(b.plan)?.id || null,
+          place.label || null, place.postcode || null, place.lat, place.lon]);
       const u = await c.query(
         `insert into users(org_id, role, name, identifier, password_hash) values ($1, 'manager', $2, $3, $4) returning id`,
         [org.rows[0].id, name, identifier, hashPassword(password)]);

@@ -19,7 +19,7 @@ export const GET = guard(async (req) => {
   const params = words.map((w) => `%${w}%`);
   const where = words.map((_, i) => `o.search_key like $${i + 1}`).join(' and ');
   const results = await q(
-    `select o.id, o.name, o.city, o.kind from orgs o
+    `select o.id, o.name, o.city, o.kind, o.address from orgs o
       where not o.is_demo and ${where}
       order by o.name limit 8`, params);
   return ok({ results });

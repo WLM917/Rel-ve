@@ -5,6 +5,7 @@ import { sessionsFor } from '@/lib/hours';
 import { asConvention, checkReal, checkWeek, CONVENTIONS, holidayOf, splitWeek } from '@/lib/rules';
 import { activityOf, splitPostes } from '@/lib/activity';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
+import { cleanPlace, placeFromText } from '@/lib/address';
 import { planById } from '@/lib/plans';
 import { covers, defaultServices, MAX_SERVICES, samePoste, scopeOfWeekday, sortPostes, type Service } from '@/lib/staffing';
 import { sendPush } from '@/lib/push';
@@ -365,7 +366,7 @@ export const GET = guard(async (req) => {
     case 'settings':
       ownerOnly(c);
       return ok({
-        org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo, convention, ratio_target, legal, plan from orgs where id = $1', [c.org]),
+        org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo, convention, ratio_target, legal, plan, address, postcode from orgs where id = $1', [c.org]),
         conventions: CONVENTIONS,
         people: await peopleCount(c.org),
       });
@@ -663,7 +664,15 @@ export const POST = guard(async (req) => {
         if (t != null && !(t > 0 && t < 100)) throw new UserError("L'objectif de ratio doit être un pourcentage entre 1 et 99.");
         await q('update orgs set ratio_target = $1 where id = $2', [t, org]);
       }
-      const name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', hk = str(b.housekeepingPoste, 40) || 'Étages', city = str(b.city, 60);
+      const name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', hk = str(b.housekeepingPoste, 40) || 'Étages';
+      const cur = await one<{ city: string; address: string | null; postcode: string | null; lat: number | null; lon: number | null }>('select city, address, postcode, lat, lon from orgs where id = $1', [org]);
+      let where = { city: cur!.city, address: cur!.address, postcode: cur!.postcode, lat: cur!.lat, lon: cur!.lon };
+      if (b.place || b.address != null) {
+        const p = cleanPlace(b.place) || (await placeFromText(str(b.address, 200)));
+        if (!p) throw new UserError("Choisissez l'adresse dans la liste, ou tapez-la avec le code postal et la ville.");
+        where = { city: p.city, address: p.label, postcode: p.postcode || null, lat: p.lat, lon: p.lon };
+      } else if (str(b.city, 60)) where.city = str(b.city, 60);
+      const city = where.city;
       const md = Math.round(Number(b.minDepart)), mr = Math.round(Number(b.minRecouche)), wm = Math.round(Number(b.workMinutes));
       if (!name) throw new UserError("Indiquez le nom de l'établissement.");
       if (!(md >= 5 && md <= 180 && mr >= 5 && mr <= 180)) throw new UserError('Les minutes par chambre doivent être entre 5 et 180.');
@@ -672,8 +681,10 @@ export const POST = guard(async (req) => {
         .map((p: any) => ({ label: str(p?.label, 20), start: String(p?.start || ''), end: String(p?.end || '') }))
         .filter((p: Preset) => p.label && isTime(p.start) && isTime(p.end));
       await q(
-        `update orgs set name = $1, kind = $2, housekeeping_poste = $3, min_depart = $4, min_recouche = $5, work_minutes = $6, presets = $7, city = $8, search_key = $9
-          where id = $10`, [name, kind, hk, md, mr, wm, JSON.stringify(presets), city, orgSearchKey(name, city, kind), org]);
+        `update orgs set name = $1, kind = $2, housekeeping_poste = $3, min_depart = $4, min_recouche = $5, work_minutes = $6, presets = $7, city = $8, search_key = $9,
+            address = $10, postcode = $11, lat = $12, lon = $13
+          where id = $14`, [name, kind, hk, md, mr, wm, JSON.stringify(presets), city, orgSearchKey(name, `${city} ${where.postcode || ''}`, kind),
+          where.address, where.postcode, where.lat, where.lon, org]);
       return ok();
     }
 

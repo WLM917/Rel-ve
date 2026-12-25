@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { api, useAction } from './ui';
 
-type Org = { id: string; name: string; city: string; kind: string };
+type Org = { id: string; name: string; city: string; kind: string; address?: string | null };
 
 export function JoinFlow() {
   const [query, setQuery] = useState('');
@@ -52,7 +52,7 @@ export function JoinFlow() {
           {results.map((o) => (
             <button key={o.id} type="button" role="listitem" className="card row between" onClick={() => setOrg(o)}
               style={{ textAlign: 'left', border: '1px solid var(--line2)', cursor: 'pointer', color: 'inherit', font: 'inherit' }}>
-              <div><b>{o.name}</b><div className="mute small">{[o.kind, o.city].filter(Boolean).join(' · ')}</div></div>
+              <div><b>{o.name}</b><div className="mute small">{[o.kind, o.address || o.city].filter(Boolean).join(' · ')}</div></div>
               <span className="gold" aria-hidden="true">Choisir</span>
             </button>
           ))}
@@ -69,7 +69,7 @@ function JoinForm({ org, back, done }: { org: Org; back: () => void; done: (name
   return (
     <form className="stack" onSubmit={(e) => { e.preventDefault(); a.run(async () => done((await api('/api/join', { action: 'request', orgId: org.id, ...f })).org)); }}>
       <div className="card row between" style={{ border: '1px solid var(--gold)' }}>
-        <div><b>{org.name}</b><div className="mute small">{[org.kind, org.city].filter(Boolean).join(' · ')}</div></div>
+        <div><b>{org.name}</b><div className="mute small">{[org.kind, org.address || org.city].filter(Boolean).join(' · ')}</div></div>
         <button type="button" className="btn small" onClick={back}>Changer</button>
       </div>
       <label className="field" htmlFor="jn-n">Ton prénom et ton nom
