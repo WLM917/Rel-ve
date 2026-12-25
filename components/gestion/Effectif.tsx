@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { dayMonth, fmtMin, longDay, shortDay, weekLabel } from '@/lib/util';
 import { WEEKDAYS } from '@/lib/staffing';
+import { EXAMPLE_RULES, type CoverRule } from '@/lib/activity';
 import { api, CopyButton, useAction, WeekNav } from '../ui';
 
 const dec = (x: number) => (Math.round(x * 10) / 10).toString().replace('.', ',');
@@ -16,6 +17,7 @@ export function Effectif({ start, setStart, goTeam }: { start: string; setStart:
     <div className="stack" style={{ gap: 28 }}>
       <Staffing s={d.staffing} start={start} setStart={setStart} reload={load} />
       {d.rooms && <Rooms d={d.rooms} start={start} goTeam={goTeam} load={load} />}
+      {d.covers && <Covers c={d.covers} s={d.staffing} load={load} />}
     </div>
   );
 }
@@ -126,6 +128,203 @@ function Reglages({ org, reload }: any) {
       <div className="err" role="alert">{a.err}</div>
       <button className="btn gold" disabled={a.busy}>Enregistrer la cadence</button>
     </form>
+  );
+}
+
+/** Met des chiffres proposés dans les besoins d'un service ; si un total est choisi pour ce service et qu'il devient trop petit, il suit. */
+function withSuggest(src: any, svc: string, put: Record<string, number>) {
+  const needs = clone(src || {});
+  const g = { ...(needs[svc] || {}), ...put };
+  const sum = Object.entries(g).reduce((t, [k, n]: any) => (k === '*' ? t : t + (n || 0)), 0);
+  if (g['*'] > 0 && sum > g['*']) g['*'] = sum;
+  needs[svc] = g;
+  return needs;
+}
+
+/** « 1 jusqu'à 79, 2 de 80 à 179, 3 à partir de 180 » */
+function rangeText(steps: { from: number; n: number }[], unit: string) {
+  const st = [...steps].sort((a, b) => a.from - b.from);
+  if (st.length === 1 && st[0].from === 0) return `toujours ${st[0].n}`;
+  const parts: string[] = [];
+  if (st.length && st[0].from > 0) parts.push(`0 en dessous de ${st[0].from}`);
+  st.forEach((x, i) => {
+    const next = st[i + 1];
+    parts.push(next ? (x.from === 0 ? `${x.n} jusqu’à ${next.from - 1}` : x.from === next.from - 1 ? `${x.n} à ${x.from}` : `${x.n} de ${x.from} à ${next.from - 1}`) : `${x.n} à partir de ${x.from}`);
+  });
+  return parts.join(', ') + ` ${unit}`;
+}
+
+/** Restaurant, café, commerce : les couverts de chaque service donnent, avec vos paliers, combien il faudrait de monde par poste. */
+function Covers({ c, s, load }: any) {
+  const [sel, setSel] = useState('');
+  const a = useAction();
+  const services = s.services;
+  const ruled = (r: any) => r.suggest != null;
+  const short = (v: any) => v.rows.filter((r: any) => ruled(r) && r.suggest > r.planned);
+  const day = s.days.find((x: any) => x.day === sel) || s.days.find((x: any) => x.services.some((v: any) => short(v).length)) || s.days[0];
+  const save = (date: string, svc: string, raw: string) => {
+    const v = raw.trim();
+    const n = v === '' ? null : Math.max(0, Math.round(Number(v) || 0));
+    if ((c.byDay[date]?.[svc] ?? null) === n) return;
+    a.run(async () => { await api('/api/manager', { action: 'covers-save', day: date, service: svc, n }); await load(); });
+  };
+  const apply = (v: any) => a.run(async () => {
+    const put = Object.fromEntries(v.rows.filter(ruled).map((r: any) => [r.poste, r.suggest]));
+    await api('/api/manager', { action: 'needs-save', scope: day.day, needs: withSuggest(day.needs, v.id, put) });
+    await load();
+  });
+  const noRules = !c.rules.length;
+
+  return (
+    <div className="stack" style={{ gap: 18 }}>
+      <div>
+        <h2>{c.title}</h2>
+        <div className="soft" style={{ marginTop: 6 }}>Une aide pour décider : tapez les {c.label} de chaque service. Avec vos paliers (plus bas), Relève calcule combien il faudrait de personnes à chaque poste. Le chiffre retenu reste celui de vos besoins.</div>
+      </div>
+
+      {noRules && (
+        <div className="card line soft small">Pas encore de paliers : indiquez plus bas, poste par poste, combien il vous faut de monde selon le nombre de {c.unit}.</div>
+      )}
+
+      <div className="row" style={{ alignItems: 'flex-start', gap: 20 }}>
+        <div className="card scroll" style={{ flex: '999 1 460px', padding: '8px 12px' }}>
+          <table className="tbl">
+            <thead><tr><th>Jour</th>{services.map((v: any) => <th key={v.id} className="num">{v.label}<div className="mute small" style={{ fontWeight: 400 }}>{c.unit}</div></th>)}</tr></thead>
+            <tbody>
+              {s.days.map((x: any) => (
+                <tr key={x.day} onClick={() => setSel(x.day)} style={{ cursor: 'pointer', background: x.day === day.day ? '#211c13' : undefined }}>
+                  <td><b>{shortDay(x.day)}</b></td>
+                  {x.services.map((v: any) => {
+                    const n = c.byDay[x.day]?.[v.id];
+                    const miss = short(v);
+                    return (
+                      <td key={v.id} className="num">
+                        <input className="input mini" type="number" min={0} inputMode="numeric" placeholder="—" aria-label={`${c.label} ${v.label} ${longDay(x.day)}`}
+                          defaultValue={n ?? ''} key={x.day + v.id + (n ?? '')} onBlur={(e) => save(x.day, v.id, e.target.value)}
+                          onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
+                        {n != null && !noRules && (
+                          <div className="small" style={{ marginTop: 4, color: miss.length ? 'var(--warn)' : 'var(--ok)' }}>
+                            {miss.length ? `il manque ${miss.map((r: any) => `${r.suggest - r.planned} ${r.poste.toLowerCase()}`).join(', ')}` : 'assez de monde'}
+                          </div>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="mute small" style={{ padding: '8px 4px' }}>Comparé avec qui est prévu au planning. Touchez un jour pour le détail.</div>
+        </div>
+
+        <div className="card goldcard stack" style={{ flex: '1 1 320px', gap: 10 }}>
+          <h2>{longDay(day.day)}</h2>
+          {day.services.map((v: any) => {
+            const n = c.byDay[day.day]?.[v.id];
+            const rows = v.rows.filter(ruled);
+            const differs = rows.some((r: any) => r.suggest !== r.need);
+            return (
+              <div key={v.id} className="stack" style={{ gap: 4 }}>
+                <div className="row between"><b>{v.label}</b><b>{n == null ? `${c.unit} pas indiqués` : `${n} ${c.unit}`}</b></div>
+                {n != null && !rows.length && <div className="small">Aucun poste n’a de paliers pour l’instant.</div>}
+                {rows.map((r: any) => (
+                  <div key={r.poste} className="small" style={{ borderTop: '1px solid #c9a75a66', paddingTop: 4 }}>
+                    <div className="row between" style={{ flexWrap: 'nowrap', gap: 8 }}>
+                      <b>{r.poste}</b>
+                      <b style={{ whiteSpace: 'nowrap', color: r.suggest > r.planned ? '#9a3412' : undefined }}>il faudrait {r.suggest}</b>
+                    </div>
+                    <div>Vos besoins : {r.need} · prévu{r.planned > 1 ? 's' : ''} : {r.planned}{r.names.length ? ` (${r.names.join(', ')})` : ''}</div>
+                    {r.suggest > r.planned && <div style={{ color: '#7c2d12' }}>{r.free?.length ? `Libre et reposé ce jour-là : ${r.free.join(', ')}.` : 'Personne de libre à ce poste : prévoir un extra.'}</div>}
+                  </div>
+                ))}
+                {differs && (
+                  <div className="row" style={{ marginTop: 4 }}>
+                    <button className="btn small" disabled={a.busy} style={{ borderColor: 'var(--dark)', color: 'var(--dark)' }} onClick={() => apply(v)}>Prendre ces chiffres pour ce service</button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          <div className="small" style={{ opacity: 0.8 }}>Vous décidez : seuls « Vos besoins » comptent pour l’effectif. Le bouton les change pour ce jour-là seulement.</div>
+          <div className="err" role="alert">{a.err}</div>
+        </div>
+      </div>
+
+      <Paliers c={c} postes={s.postes} load={load} />
+    </div>
+  );
+}
+
+/** Les paliers de chaque poste : « à partir de N couverts, il faut X personnes ». Réglés par la direction. */
+function Paliers({ c, postes, load }: any) {
+  const init = () => {
+    const list: CoverRule[] = (c.rules || []).map((r: CoverRule) => ({ poste: r.poste, steps: r.steps.map((x) => ({ ...x })) }));
+    for (const p of postes) if (!list.some((r) => r.poste.toLowerCase() === p.toLowerCase())) list.push({ poste: p, steps: [] });
+    return list;
+  };
+  const [rules, setRules] = useState<CoverRule[]>(init);
+  const [dirty, setDirty] = useState(false);
+  const [done, setDone] = useState(false);
+  const a = useAction();
+  useEffect(() => { if (!dirty) setRules(init()); }, [c.rules, postes]);
+  const edit = (f: (r: CoverRule[]) => void) => { const next = clone(rules); f(next); setRules(next); setDirty(true); setDone(false); };
+  const canEdit = c.canEditRules;
+  const example = () => edit((list) => {
+    const known = list.filter((r) => EXAMPLE_RULES.some((x) => x.poste.toLowerCase() === r.poste.toLowerCase()));
+    for (const x of EXAMPLE_RULES) {
+      const r = list.find((y) => y.poste.toLowerCase() === x.poste.toLowerCase());
+      if (r) r.steps = x.steps.map((st) => ({ ...st }));
+      else if (!known.length) list.push({ poste: x.poste, steps: x.steps.map((st) => ({ ...st })) });
+    }
+  });
+  const save = () => a.run(async () => {
+    await api('/api/manager', { action: 'cover-rules-save', rules: rules.map((r) => ({ poste: r.poste, steps: r.steps.filter((x) => String(x.from) !== '' && String(x.n) !== '') })) });
+    setDirty(false); setDone(true); await load();
+  });
+  const empty = !rules.some((r) => r.steps.length);
+
+  return (
+    <div className="card stack">
+      <h3>Vos paliers, poste par poste</h3>
+      <div className="soft small">Pour chaque poste, combien il vous faut de monde selon le nombre de {c.unit}. Exemple pour les runners : 1 à partir de 0, 2 à partir de 80, 3 à partir de 180. Un poste sans palier se règle à la main dans « Vos besoins ».</div>
+      {rules.map((r, i) => (
+        <div key={r.poste} className="card line stack" style={{ gap: 8, padding: 12 }}>
+          <div className="row between">
+            <b>{r.poste}</b>
+            <span className="mute small">{r.steps.length ? rangeText(r.steps, c.unit) : 'réglé à la main'}</span>
+          </div>
+          {r.steps.map((st, j) => (
+            <div key={j} className="row" style={{ gap: 8 }}>
+              <span className="small">À partir de</span>
+              <input className="input mini" type="number" min={0} max={5000} inputMode="numeric" disabled={!canEdit} aria-label={`${r.poste} : à partir de combien de ${c.unit}`}
+                value={st.from} onChange={(e) => edit((l) => { l[i].steps[j].from = e.target.value === '' ? ('' as any) : Number(e.target.value); })} />
+              <span className="small">{c.unit} :</span>
+              <input className="input mini" type="number" min={0} max={50} inputMode="numeric" disabled={!canEdit} aria-label={`${r.poste} : combien de personnes`}
+                value={st.n} onChange={(e) => edit((l) => { l[i].steps[j].n = e.target.value === '' ? ('' as any) : Number(e.target.value); })} />
+              <span className="small">{Number(st.n) > 1 ? 'personnes' : 'personne'}</span>
+              {canEdit && <button type="button" className="btn small" onClick={() => edit((l) => { l[i].steps.splice(j, 1); })}>Retirer</button>}
+            </div>
+          ))}
+          {canEdit && (
+            <div className="row">
+              <button type="button" className="btn small" onClick={() => edit((l) => {
+                const last = l[i].steps[l[i].steps.length - 1];
+                l[i].steps.push(last ? { from: Number(last.from) + 50, n: Number(last.n) + 1 } : { from: 0, n: 1 });
+              })}>{r.steps.length ? 'Ajouter un palier' : 'Mettre des paliers'}</button>
+            </div>
+          )}
+        </div>
+      ))}
+      {!rules.length && <div className="mute small">Aucun poste pour l’instant : indiquez le poste de chacun dans Équipe.</div>}
+      {canEdit ? (
+        <div className="row" style={{ gap: 8 }}>
+          <button className="btn gold" disabled={a.busy || !dirty} onClick={save}>Enregistrer les paliers</button>
+          {empty && <button type="button" className="btn small" onClick={example}>Remplir avec un exemple</button>}
+          {done && <span className="note">Paliers enregistrés.</span>}
+        </div>
+      ) : <div className="mute small">Seule la direction règle les paliers.</div>}
+      <div className="err" role="alert">{a.err}</div>
+    </div>
   );
 }
 
@@ -265,9 +464,9 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
                   <div>{r.names.length ? r.names.join(', ') : 'Personne de prévu'}{r.gap ? <b style={{ color: '#9a3412' }}> · il en manque {r.gap}</b> : r.extra ? <span> · {r.extra} en plus de votre besoin</span> : null}</div>
                   {r.suggest != null && r.suggest !== r.need && (
                     <div className="row" style={{ gap: 8, marginTop: 2 }}>
-                      <span>D’après les chambres à faire, il en faudrait {r.suggest}.</span>
+                      <span>{r.why || 'D’après le calcul'}, il en faudrait {r.suggest}.</span>
                       <button className="btn small" style={{ minHeight: 30, padding: '2px 12px', borderColor: 'var(--dark)', color: 'var(--dark)' }}
-                        onClick={() => { const needs = clone(day.needs); needs[r.svcId] = { ...(needs[r.svcId] || {}), [r.poste]: r.suggest }; change(day.day, needs); }}>Mettre {r.suggest} ce jour-là</button>
+                        onClick={() => change(day.day, withSuggest(day.needs, r.svcId, { [r.poste]: r.suggest }))}>Mettre {r.suggest} ce jour-là</button>
                     </div>
                   )}
                   {r.gap > 0 && r.free && <div style={{ color: '#7c2d12' }}>{r.free.length ? `Libre et reposé ce jour-là : ${r.free.join(', ')}.` : 'Personne de libre à ce poste : prévoir un extra ou un intérimaire.'}</div>}

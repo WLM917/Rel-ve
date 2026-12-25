@@ -3,7 +3,7 @@ import { one, q, tx } from '@/lib/db';
 import { counters, PERSON_COLS, type Person } from '@/lib/counter';
 import { sessionsFor } from '@/lib/hours';
 import { asConvention, checkReal, checkWeek, CONVENTIONS, holidayOf, splitWeek } from '@/lib/rules';
-import { activityOf, splitPostes } from '@/lib/activity';
+import { activityOf, cleanRules, splitPostes, stepFor, type CoverRule } from '@/lib/activity';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
 import { cleanPlace, placeFromText } from '@/lib/address';
 import { planById } from '@/lib/plans';
@@ -253,7 +253,7 @@ async function effectifView(c: Ctx, start: string) {
   const orgId = c.org;
   const end = addDays(start, 6);
   const org = await one<any>(
-    `select name, kind, min_depart, min_recouche, work_minutes, housekeeping_poste, services from orgs where id = $1`, [orgId]);
+    `select name, kind, min_depart, min_recouche, work_minutes, housekeeping_poste, services, cover_rules from orgs where id = $1`, [orgId]);
   const act = activityOf(org.kind);
   // Hôtel : combien de personnes aux étages, d'après les départs et les recouches tapés pour chaque jour.
   const roomDays = act.mode !== 'rooms' ? [] : await (async () => {
@@ -267,8 +267,18 @@ async function effectifView(c: Ctx, start: string) {
       return { day, departs, recouches, minutes, raw, need: minutes ? Math.ceil(raw - 1e-9) : 0, entered: !!o };
     });
   })();
-  const staffing = await staffingView(c, start, org, act, roomDays);
-  if (act.mode !== 'rooms' || !c.housekeeping) return { activity: act, start, label: weekLabel(start), staffing, rooms: null };
+  // Restaurant, café, commerce : les couverts réservés de chaque service, et les paliers de chaque poste.
+  const coverInfo = act.mode !== 'covers' ? null : {
+    rules: (Array.isArray(org.cover_rules) ? org.cover_rules : []) as CoverRule[],
+    byDay: Object.fromEntries(weekDays(start).map((d) => [d, {} as Record<string, number>])),
+  };
+  if (coverInfo) for (const r of await q<{ day: string; service: string; n: number }>(
+    'select day, service, n from service_covers where org_id = $1 and day between $2 and $3', [orgId, start, end])) if (coverInfo.byDay[r.day]) coverInfo.byDay[r.day][r.service] = r.n;
+  const staffing = await staffingView(c, start, org, act, roomDays, coverInfo);
+  if (act.mode !== 'rooms' || !c.housekeeping) return {
+    activity: act, start, label: weekLabel(start), staffing, rooms: null,
+    covers: coverInfo && act.covers ? { ...act.covers, rules: coverInfo.rules, byDay: coverInfo.byDay, canEditRules: c.all } : null,
+  };
 
   const hk = staffing.housekeeping;
   const days = roomDays.map((d) => {
@@ -287,7 +297,8 @@ async function effectifView(c: Ctx, start: string) {
 }
 
 // Par service et par poste : ce qu'il faut (fixé par la direction) et qui est prévu au planning.
-async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typeof activityOf>, roomDays: { day: string; need: number; minutes: number }[] = []) {
+async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typeof activityOf>, roomDays: { day: string; need: number; minutes: number }[] = [],
+  coverInfo: { rules: CoverRule[]; byDay: Record<string, Record<string, number>> } | null = null) {
   const orgId = c.org, end = addDays(start, 6);
   const services: Service[] = Array.isArray(org.services) && org.services.length ? org.services : defaultServices(act.mode, act.unit);
   const [people, shifts, needRows] = await Promise.all([
@@ -299,7 +310,10 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
   ]);
   const mine = (p: string) => c.all || c.postes.includes(normPoste(p));
   const hkPoste: string | null = act.mode === 'rooms' && org.housekeeping_poste ? org.housekeeping_poste : null;
-  const postes = sortPostes([...people.map((e: any) => e.poste || ''), ...needRows.filter((r) => r.poste !== '_' && r.poste !== '*').map((r) => r.poste), ...(hkPoste && roomDays.some((d) => d.minutes) ? [hkPoste] : [])]).filter(mine);
+  const ruleOf = (p: string) => coverInfo?.rules.find((r) => samePoste(r.poste, p));
+  // Un poste qui a des paliers et des couverts tapés cette semaine a sa ligne, même sans personne pour l'instant.
+  const rulePostes = coverInfo ? coverInfo.rules.filter((r) => Object.values(coverInfo.byDay).some((m) => Object.values(m).some((n) => (stepFor(r, n) ?? 0) > 0))).map((r) => r.poste) : [];
+  const postes = sortPostes([...people.map((e: any) => e.poste || ''), ...needRows.filter((r) => r.poste !== '_' && r.poste !== '*').map((r) => r.poste), ...(hkPoste && roomDays.some((d) => d.minutes) ? [hkPoste] : []), ...rulePostes]).filter(mine);
   const needOf = (scope: string, svc: string, p: string) => needRows.find((r) => r.scope === scope && r.service === svc && samePoste(r.poste, p))?.n ?? 0;
   // Le nombre total de personnes voulu pour un service (la roulette à côté de Matin, Soir…), s'il est choisi.
   const totalOf = (scope: string, svc: string) => needRows.find((r) => r.scope === scope && r.service === svc && r.poste === '*')?.n ?? null;
@@ -340,15 +354,17 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
         // C'est la direction qui fixe le besoin. Pour les étages d'un hôtel, le calcul des chambres n'est qu'une suggestion.
         const isHk = !!(hkSvc && hkSvc.id === svc.id && samePoste(p, hkPoste!));
         const need = needOf(scope, svc.id, p);
-        const suggest = isHk ? room!.need : null;
+        const cv = coverInfo?.byDay[day]?.[svc.id];
+        const suggest = isHk ? room!.need : cv != null ? stepFor(ruleOf(p), cv) : null;
+        const why = isHk ? 'D’après les chambres à faire' : suggest != null ? `D’après les ${cv} ${act.covers?.unit || 'couverts'} et vos paliers` : null;
         // Tous ceux qui sont au planning comptent, même avant leur date d'embauche (le planning signale ce cas à part).
         const who = people.filter((e: any) => samePoste(e.poste || '', p)
           && shifts.some((s) => s.user_id === e.id && s.day === day && covers({ start: s.d_start, end: s.d_end }, svc)));
         const gap = Math.max(0, need - who.length);
-        const short = Math.max(gap, isHk ? Math.max(0, room!.need - who.length) : 0);
+        const short = Math.max(gap, suggest != null ? Math.max(0, suggest - who.length) : 0);
         const free = short ? present.filter((e: any) => samePoste(e.poste || '', p) && restedFor(e, day, svc)).map((e: any) => first(e.name)) : [];
         if (isHk) hkByDay[day] = { planned: who.length, names: who.map((e: any) => first(e.name)), service: svc.label, free, need };
-        return { poste: p, need, planned: who.length, names: who.map((e: any) => first(e.name)), gap, extra: Math.max(0, who.length - need), suggest, svcId: svc.id, free };
+        return { poste: p, need, planned: who.length, names: who.map((e: any) => first(e.name)), gap, extra: Math.max(0, who.length - need), suggest, why, svcId: svc.id, free };
       }).filter((r) => r.need > 0 || r.planned > 0 || (r.suggest ?? 0) > 0);
       // Le total choisi pour le service peut laisser des places « sans poste précis » : n'importe quelle personne en plus les remplit.
       const total = totalOf(scope, svc.id);
@@ -852,6 +868,33 @@ export const POST = guard(async (req) => {
       const legal = { company: str(L.company, 120), siret: str(L.siret, 20).replace(/\s/g, ''), address: str(L.address, 200), naf: str(L.naf, 10).toUpperCase(), retraite: str(L.retraite, 120), prevoyance: str(L.prevoyance, 120), signer: str(L.signer, 80) };
       if (legal.siret && !/^\d{14}$/.test(legal.siret)) throw new UserError('Le SIRET doit contenir 14 chiffres.');
       await q('update orgs set legal = $1 where id = $2', [legal, org]);
+      return ok();
+    }
+
+    case 'covers-save': {
+      // Les couverts réservés d'un service, un jour donné (vide = on efface).
+      if (!isDate(b.day)) throw new UserError('Jour invalide.');
+      const o = await one<any>('select kind, services from orgs where id = $1', [org]);
+      const act = activityOf(o.kind);
+      if (act.mode !== 'covers') throw new UserError('Réservé aux restaurants et commerces.');
+      const svcIds = (Array.isArray(o.services) && o.services.length ? o.services : defaultServices(act.mode, act.unit)).map((x: Service) => x.id);
+      if (!svcIds.includes(String(b.service))) throw new UserError('Service inconnu.');
+      if (b.n === null || b.n === '' || b.n === undefined) {
+        await q('delete from service_covers where org_id = $1 and day = $2 and service = $3', [org, b.day, String(b.service)]);
+        return ok();
+      }
+      const n = Math.round(Number(b.n));
+      if (!(n >= 0 && n <= 5000)) throw new UserError('Un nombre entre 0 et 5000.');
+      await q(`insert into service_covers(org_id, day, service, n) values ($1, $2, $3, $4)
+               on conflict (org_id, day, service) do update set n = excluded.n`, [org, b.day, String(b.service), n]);
+      return ok();
+    }
+
+    case 'cover-rules-save': {
+      if (!c.all) throw new UserError('Seule la direction règle les paliers.');
+      const r = cleanRules(b.rules);
+      if (r.error) throw new UserError(r.error);
+      await q('update orgs set cover_rules = $1 where id = $2', [JSON.stringify(r.rules), org]);
       return ok();
     }
 

@@ -123,7 +123,20 @@ const RESTAURANT: Cfg = {
   partTime: { 'Chloé Martin': 21, 'Léo Petit': 20, 'Kofi Mensah': 16 },
   minor: 'Léo Petit',
   ca: [2900, 2800, 3300, 3500, 5600, 7400, 5200], ratio: 32,
-  occupancy: async () => {},
+  // Les couverts réservés (midi, soir) et les paliers de la brasserie. Jeudi soir, 130 couverts : il faudrait 2 serveurs, 1 est prévu.
+  occupancy: async (c, org, mon) => {
+    const rules = [
+      { poste: 'Serveur', steps: [{ from: 0, n: 1 }, { from: 120, n: 2 }, { from: 200, n: 3 }] },
+      { poste: 'Runner', steps: [{ from: 0, n: 1 }, { from: 180, n: 2 }] },
+      { poste: 'Bar', steps: [{ from: 130, n: 1 }] },
+      { poste: 'Cuisinier', steps: [{ from: 0, n: 1 }, { from: 140, n: 2 }] },
+      { poste: 'Plongeur', steps: [{ from: 0, n: 1 }] },
+    ];
+    await c.query('update orgs set cover_rules = $1 where id = $2', [JSON.stringify(rules), org]);
+    const COVERS = [[60, 70], [55, 75], [70, 90], [80, 130], [100, 210], [125, 260], [150, 125]];
+    for (let i = 0; i < 7; i++) for (const [j, svc] of ['midi', 'soir'].entries())
+      await c.query('insert into service_covers(org_id, day, service, n) values ($1, $2, $3, $4)', [org, addDays(mon, i), svc, COVERS[i][j]]);
+  },
   // Brouillon pas encore publié : Chloé ajoutée au bar jeudi soir.
   unpublished: { who: 'Chloé Martin', day: 3, to: SOIR },
   messages: async (say, { manager, ids, group, conv }) => {

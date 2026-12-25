@@ -106,6 +106,15 @@ create table if not exists occupancy (
   primary key (org_id, day)
 );
 alter table occupancy add column if not exists covers int not null default 0;
+-- Restaurant, café, commerce : couverts réservés (ou clients attendus) par jour et par service, et les paliers de chaque poste.
+create table if not exists service_covers (
+  org_id uuid not null references orgs(id) on delete cascade,
+  day date not null,
+  service text not null,
+  n int not null,
+  primary key (org_id, day, service)
+);
+alter table orgs add column if not exists cover_rules jsonb;
 create table if not exists push_subs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references users(id) on delete cascade,
