@@ -1,7 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { dayMonth, fmtMin, longDay, shortDay, weekLabel } from '@/lib/util';
-import { WEEKDAYS } from '@/lib/staffing';
 import { api, CopyButton, useAction, WeekNav } from '../ui';
 
 const dec = (x: number) => (Math.round(x * 10) / 10).toString().replace('.', ',');
@@ -41,14 +40,14 @@ function Rooms({ d, start, goTeam, load }: any) {
       <div className="row between">
         <div>
           <h2>{poste} : ce que demandent les chambres</h2>
-          <div className="soft" style={{ marginTop: 6 }}>Une aide pour décider : tapez les départs et les recouches, Relève calcule combien il faudrait de personnes. Le chiffre retenu reste celui de vos besoins.</div>
+          <div className="soft" style={{ marginTop: 6 }}>Une aide pour décider : tapez les départs et les recouches, Relève calcule combien il faudrait de personnes aux étages. C’est vous qui choisissez le nombre de personnes, en haut de la page.</div>
         </div>
       </div>
 
       <div className="row" style={{ alignItems: 'flex-start', gap: 20 }}>
         <div className="card scroll" style={{ flex: '999 1 560px', padding: '8px 12px' }}>
           <table className="tbl">
-            <thead><tr><th>Jour</th><th className="num">Départs</th><th className="num">Recouches</th><th className="num">Il faudrait</th><th className="num">Vos besoins</th><th className="num">Prévues</th></tr></thead>
+            <thead><tr><th>Jour</th><th className="num">Départs</th><th className="num">Recouches</th><th className="num">Il faudrait</th><th className="num">Prévues</th></tr></thead>
             <tbody>
               {d.days.map((x: any) => (
                 <tr key={x.day} onClick={() => setSel(x.day)} style={{ cursor: 'pointer', background: x.day === day.day ? '#211c13' : undefined }}>
@@ -56,7 +55,6 @@ function Rooms({ d, start, goTeam, load }: any) {
                   <td className="num"><input className="input mini" type="number" min={0} aria-label={`Départs ${longDay(x.day)}`} defaultValue={x.departs} key={'d' + x.day + x.departs} onBlur={(e) => saveOcc(x, 'departs', e.target.value)} /></td>
                   <td className="num"><input className="input mini" type="number" min={0} aria-label={`Recouches ${longDay(x.day)}`} defaultValue={x.recouches} key={'r' + x.day + x.recouches} onBlur={(e) => saveOcc(x, 'recouches', e.target.value)} /></td>
                   <td className="num" style={{ fontWeight: 700, color: x.need > x.planned ? 'var(--warn)' : undefined }}>{x.minutes ? x.need : '—'}</td>
-                  <td className="num">{x.asked}</td>
                   <td className="num">{x.planned}</td>
                 </tr>
               ))}
@@ -75,7 +73,7 @@ function Rooms({ d, start, goTeam, load }: any) {
               {day.need ? `D’après les chambres, il faudrait ${day.need} ${day.need > 1 ? 'personnes' : 'personne'} ; ${day.planned} ${day.planned > 1 ? 'sont prévues' : day.planned ? 'est prévue' : 'de prévue'}.` : 'Aucune chambre à faire ce jour-là.'}
             </div>
             {day.names.length > 0 && <div className="small">Prévues{day.service ? ` au service ${day.service.toLowerCase()}` : ''} : {day.names.join(', ')}</div>}
-            {day.gap > 0 && <div className="small">{day.free.length ? `Libre et reposé ce jour-là : ${day.free.join(', ')}.` : 'Personne de libre aux étages ce jour-là : prévoir un extra ou un intérimaire.'} Vous décidez : le chiffre retenu est celui de vos besoins ({day.asked}).</div>}
+            {day.gap > 0 && <div className="small">{day.free.length ? `Libre et reposé ce jour-là : ${day.free.join(', ')}.` : 'Personne de libre aux étages ce jour-là : prévoir un extra ou un intérimaire.'} C’est vous qui décidez du nombre de personnes, en haut de la page.</div>}
           </div>
           <Reglages org={o} reload={load} />
         </div>
@@ -132,47 +130,46 @@ function Reglages({ org, reload }: any) {
 const svcHours = (x: any) => `${x.start.replace(':', ' h ')} – ${x.end.replace(':', ' h ')}`.replace(/ h 00/g, ' h');
 const missing = (rows: any[]) => rows.filter((r) => r.gap > 0).map((r) => `${r.poste} (${r.gap})`).join(', ');
 
-/** Combien il faut de personnes par poste à chaque service, et qui est prévu au planning. */
+/** Pour chaque service : combien il vous faut de personnes, et combien sont prévues au planning. */
 const weekdayOf = (day: string) => (new Date(day + 'T12:00:00Z').getUTCDay() + 6) % 7;
 const clone = (x: any) => JSON.parse(JSON.stringify(x));
+const DAYS_PLURAL = ['lundis', 'mardis', 'mercredis', 'jeudis', 'vendredis', 'samedis', 'dimanches'];
 
-// Recalcule tout de suite le tableau quand on touche − ou + (avant même la réponse du serveur).
-function applyNeeds(src: any, scope: string, needs: Record<string, Record<string, number>>) {
+// Recalcule le tableau tout de suite quand on change un nombre (avant la réponse du serveur).
+function applyNeed(src: any, scopes: string[], svc: string, n: number) {
   const s = clone(src);
   for (const d of s.days) {
-    const hit = scope === d.day || (scope.startsWith('w') && !d.custom && weekdayOf(d.day) === Number(scope.slice(1)));
+    const hit = scopes.includes(d.day) || (!d.custom && scopes.includes(`w${weekdayOf(d.day)}`));
+    if (scopes.includes(d.day)) d.custom = true;
     if (!hit) continue;
-    if (scope === d.day) d.custom = true;
-    d.needs = clone(needs);
-    for (const v of d.services) {
-      const want = needs[v.id] || {};
-      for (const [poste, n] of Object.entries(want)) {
-        if (n > 0 && !v.rows.some((r: any) => r.poste === poste)) v.rows.push({ poste, need: 0, planned: 0, names: [], free: [], suggest: null, extra: 0, svcId: v.id });
-      }
-      for (const r of v.rows) {
-        r.need = want[r.poste] ?? 0;
-        r.gap = Math.max(0, r.need - r.planned);
-        r.extra = Math.max(0, r.planned - r.need);
-      }
-      v.rows = v.rows.filter((r: any) => r.need > 0 || r.planned > 0 || (r.suggest ?? 0) > 0);
-      v.need = v.rows.reduce((t: number, r: any) => t + r.need, 0);
-      v.planned = v.rows.reduce((t: number, r: any) => t + Math.min(r.planned, r.need), 0);
-      v.gap = v.rows.reduce((t: number, r: any) => t + r.gap, 0);
-      v.staff = v.rows.reduce((t: number, r: any) => t + r.planned, 0);
+    for (const v of d.services) if (v.id === svc) {
+      v.need = n; v.gap = Math.max(0, n - v.staff); v.planned = Math.min(v.staff, n); v.extra = Math.max(0, v.staff - n);
     }
     d.gap = d.services.reduce((t: number, v: any) => t + v.gap, 0);
   }
-  if (scope.startsWith('w')) s.week[scope] = clone(needs);
+  if (scopes.length === 7 && scopes.every((x) => x.startsWith('w'))) s.weekTotals[svc] = n;
+  else if (scopes.some((x) => x.startsWith('w'))) s.weekTotals[svc] = null;
   s.gap = s.days.reduce((t: number, d: any) => t + d.gap, 0);
-  s.hasNeeds = s.hasNeeds || Object.values(needs).some((x: any) => Object.values(x).some((n: any) => n > 0));
+  s.hasNeeds = s.days.some((d: any) => d.services.some((v: any) => v.need > 0));
   return s;
+}
+
+function Stepper({ value, onChange, label, dark }: { value: number | null; onChange: (n: number) => void; label: string; dark?: boolean }) {
+  const v = value ?? 0;
+  const st = { minWidth: 34, minHeight: 34, padding: 0, ...(dark ? { borderColor: 'var(--dark)', color: 'var(--dark)' } : {}) };
+  return (
+    <span className="row" style={{ gap: 4, flexWrap: 'nowrap', justifyContent: 'flex-end', display: 'inline-flex' }}>
+      <button type="button" className="btn small" style={st} aria-label={`Une personne de moins : ${label}`} onClick={(e) => { e.stopPropagation(); onChange(Math.max(0, v - 1)); }}>−</button>
+      <b style={{ minWidth: 26, textAlign: 'center', fontSize: 18, color: dark ? 'var(--dark)' : value == null ? 'var(--mute)' : 'var(--gold2)' }} aria-live="polite">{value == null ? '—' : v}</b>
+      <button type="button" className="btn small" style={st} aria-label={`Une personne de plus : ${label}`} onClick={(e) => { e.stopPropagation(); onChange(Math.min(200, v + 1)); }}>+</button>
+    </span>
+  );
 }
 
 function Staffing({ s: fromServer, start, setStart, reload }: any) {
   const [s, setS] = useState<any>(fromServer);
   const [sel, setSel] = useState('');
-  const [wd, setWd] = useState<number | null>(null);
-  const [editDay, setEditDay] = useState(false);
+  const [onlyDay, setOnlyDay] = useState(false);
   const [saving, setSaving] = useState<'' | 'saving' | 'saved' | 'error'>('');
   const pending = useRef(0);
   const timers = useRef<Record<string, any>>({});
@@ -180,133 +177,114 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
   useEffect(() => { if (!pending.current) setS(fromServer); }, [fromServer]);
 
   const day = s.days.find((x: any) => x.day === sel) || s.days.find((x: any) => x.gap > 0) || s.days[0];
-  const weekday = wd ?? weekdayOf(day.day);
-  const pick = (date: string) => { setSel(date); setWd(weekdayOf(date)); setEditDay(false); };
-  const pickWeekday = (i: number) => { setWd(i); const d = s.days.find((x: any) => weekdayOf(x.day) === i); if (d) setSel(d.day); };
+  const wd = weekdayOf(day.day);
 
   // Chaque − ou + : le tableau change tout de suite, l'enregistrement suit une demi-seconde après.
-  const change = (scope: string, needs: any) => {
-    setS((cur: any) => applyNeeds(cur, scope, needs));
+  const change = (scopes: string[], svc: string, n: number) => {
+    setS((cur: any) => applyNeed(cur, scopes, svc, n));
     setSaving('saving');
-    if (timers.current[scope]) clearTimeout(timers.current[scope]); else pending.current++;
-    timers.current[scope] = setTimeout(async () => {
-      delete timers.current[scope];
+    const key = scopes.join(',') + '|' + svc;
+    if (timers.current[key]) clearTimeout(timers.current[key]); else pending.current++;
+    timers.current[key] = setTimeout(async () => {
+      delete timers.current[key];
       let ok = true;
-      try { await api('/api/manager', { action: 'needs-save', scope, needs }); }
+      try { await api('/api/manager', { action: 'need-set', scopes, service: svc, n }); }
       catch (e: any) { ok = false; a.setErr(e.message); }
       pending.current = Math.max(0, pending.current - 1);
       if (!ok) setSaving('error');
       else if (!pending.current) { setSaving('saved'); await reload(); }
     }, 500);
   };
+  const ALL = ['w0', 'w1', 'w2', 'w3', 'w4', 'w5', 'w6'];
 
-  const worst = s.days.flatMap((d: any) => d.services.filter((v: any) => v.gap > 0).map((v: any) => `${longDay(d.day).split(' ')[0]} ${v.label.toLowerCase()} : ${missing(v.rows)}`));
-  const title = !s.hasNeeds ? 'Effectif par service' : s.gap ? `Il manque ${s.gap} ${s.gap > 1 ? 'personnes' : 'personne'} sur les services de la semaine` : 'Tous les services de la semaine sont couverts';
+  const worst = s.days.flatMap((d: any) => d.services.filter((v: any) => v.gap > 0).map((v: any) => `${longDay(d.day).split(' ')[0]} ${v.label.toLowerCase()} : ${v.gap}`));
+  const title = !s.hasNeeds ? 'Combien de personnes à chaque service ?' : s.gap ? `Il manque ${s.gap} ${s.gap > 1 ? 'personnes' : 'personne'} sur les services de la semaine` : 'Tous les services de la semaine sont couverts';
 
   return (
     <div className="stack" style={{ gap: 18 }}>
       <div className="row between">
         <div>
           <h1>{title}</h1>
-          <div className="soft" style={{ marginTop: 6 }}>{!s.hasNeeds ? 'Qui manque, service par service et poste par poste.' : s.gap ? worst.slice(0, 4).join(' · ') + (worst.length > 4 ? ' …' : '') : 'Chaque poste a son monde à chaque service.'}</div>
+          <div className="soft" style={{ marginTop: 6 }}>{!s.hasNeeds ? 'Réglez avec − et + le nombre de personnes qu’il vous faut, à côté de chaque service.' : s.gap ? worst.slice(0, 4).join(' · ') + (worst.length > 4 ? ' …' : '') : 'Chaque service a le monde qu’il vous faut.'}</div>
         </div>
         <WeekNav start={start} onChange={setStart} />
       </div>
 
-      {!s.hasNeeds && (
-        <div className="card line soft small">Indiquez plus bas combien il vous faut de personnes par poste à chaque service. Relève regarde le planning et vous montre ce qui manque.</div>
-      )}
-
       <div className="row" style={{ alignItems: 'flex-start', gap: 20 }}>
-        <div className="card scroll" style={{ flex: '999 1 520px', padding: '8px 12px' }}>
+        <div className="card scroll" style={{ flex: '999 1 560px', padding: '8px 12px' }}>
           <table className="tbl">
-            <thead><tr><th>Jour</th>{s.services.map((v: any) => <th key={v.id} className="num">{v.label}<div className="mute small" style={{ fontWeight: 400 }}>{svcHours(v)}</div></th>)}</tr></thead>
+            <thead>
+              <tr>
+                <th>Jour</th>
+                {s.services.map((v: any) => (
+                  <th key={v.id} className="num" style={{ verticalAlign: 'top' }}>
+                    <div>{v.label}</div>
+                    <div className="mute small" style={{ fontWeight: 400 }}>{svcHours(v)}</div>
+                    {s.canEditNeeds && (
+                      <div style={{ marginTop: 6 }}>
+                        <div className="small" style={{ fontWeight: 400 }}>Il faut</div>
+                        <Stepper value={s.weekTotals[v.id]} label={`${v.label}, tous les jours`} onChange={(n) => change(ALL, v.id, n)} />
+                        {s.weekTotals[v.id] == null && <div className="mute small" style={{ fontWeight: 400 }}>varie selon le jour</div>}
+                      </div>
+                    )}
+                  </th>
+                ))}
+              </tr>
+            </thead>
             <tbody>
               {s.days.map((x: any) => (
-                <tr key={x.day} onClick={() => pick(x.day)} style={{ cursor: 'pointer', background: x.day === day.day ? '#211c13' : undefined }}>
+                <tr key={x.day} onClick={() => { setSel(x.day); setOnlyDay(false); }} style={{ cursor: 'pointer', background: x.day === day.day ? '#211c13' : undefined }}>
                   <td><b>{shortDay(x.day)}</b>{x.custom && <div className="small" style={{ color: 'var(--gold2)' }}>jour spécial</div>}</td>
                   {x.services.map((v: any) => (
                     <td key={v.id} className="num">
                       <b style={{ color: v.gap ? 'var(--warn)' : v.need ? 'var(--ok)' : 'var(--mute)' }}>{v.gap ? `− ${v.gap}` : v.need ? 'OK' : '—'}</b>
-                      <div className="mute small">{v.need ? `${v.planned} sur ${v.need}` : 'aucun besoin'}</div>
+                      <div className="mute small">{v.need ? `${v.staff} sur ${v.need}${v.extra ? ` (+${v.extra})` : ''}` : v.staff ? `${v.staff} prévu${v.staff > 1 ? 's' : ''}` : 'aucun besoin'}</div>
                     </td>
                   ))}
                 </tr>
               ))}
             </tbody>
           </table>
-          <div className="mute small" style={{ padding: '8px 4px' }}>« 2 sur 3 » : 2 personnes prévues au planning pour les 3 que vous demandez dans « Vos besoins » (plus bas). Touchez un jour pour le détail.</div>
+          <div className="mute small" style={{ padding: '8px 4px' }}>
+            « 4 sur 3 » : 4 personnes au planning pour les 3 qu’il vous faut. Le nombre sous chaque service vaut pour tous les jours ; touchez un jour pour le changer ce jour-là. <SaveState state={saving} />
+          </div>
+          {!s.canEditNeeds && <div className="mute small" style={{ padding: '0 4px 8px' }}>Vous voyez les personnes des postes que vous gérez ; c’est la direction qui règle le nombre de personnes par service.</div>}
         </div>
 
         <div className="card goldcard stack" style={{ flex: '1 1 340px', gap: 12 }}>
           <div className="row between">
             <h2>{longDay(day.day)}</h2>
-            {day.custom && <span className="pill">Besoins spéciaux</span>}
+            {day.custom && <span className="pill" style={{ borderColor: 'var(--dark)', color: 'var(--dark)' }}>Jour spécial</span>}
           </div>
-          {day.services.map((v: any) => (
-            <div key={v.id} className="stack" style={{ gap: 4 }}>
-              <div className="row between"><b>{v.label} · {svcHours(v)}</b><b style={{ color: v.gap ? '#9a3412' : '#166534' }}>{v.gap ? `il manque ${v.gap}` : v.need ? 'complet' : ''}</b></div>
-              {v.rows.filter((r: any) => r.need > 0 || r.suggest).length === 0 && <div className="small">Aucun besoin indiqué pour ce service.</div>}
-              {v.rows.filter((r: any) => r.need > 0 || r.suggest).map((r: any) => (
-                <div key={r.poste} className="small" style={{ borderTop: '1px solid #c9a75a66', paddingTop: 4 }}>
-                  <div className="row between" style={{ flexWrap: 'nowrap', gap: 8 }}>
-                    <b>{r.poste}</b>
-                    <b style={{ whiteSpace: 'nowrap', color: r.gap ? '#9a3412' : undefined }}>{r.planned} sur {r.need}</b>
-                  </div>
-                  <div>{r.names.length ? r.names.join(', ') : 'Personne de prévu'}{r.gap ? <b style={{ color: '#9a3412' }}> · il en manque {r.gap}</b> : r.extra ? <span> · {r.extra} en plus de votre besoin</span> : null}</div>
-                  {r.suggest != null && r.suggest !== r.need && (
-                    <div className="row" style={{ gap: 8, marginTop: 2 }}>
-                      <span>D’après les chambres à faire, il en faudrait {r.suggest}.</span>
-                      <button className="btn small" style={{ minHeight: 30, padding: '2px 12px', borderColor: 'var(--dark)', color: 'var(--dark)' }}
-                        onClick={() => { const needs = clone(day.needs); needs[r.svcId] = { ...(needs[r.svcId] || {}), [r.poste]: r.suggest }; change(day.day, needs); }}>Mettre {r.suggest} ce jour-là</button>
-                    </div>
-                  )}
-                  {r.gap > 0 && r.free && <div style={{ color: '#7c2d12' }}>{r.free.length ? `Libre et reposé ce jour-là : ${r.free.join(', ')}.` : 'Personne de libre à ce poste : prévoir un extra ou un intérimaire.'}</div>}
-                </div>
+          {s.canEditNeeds && (
+            <div className="chips" role="group" aria-label="Où appliquer les changements">
+              {[false, true].map((only) => (
+                <button key={String(only)} type="button" className="chip" aria-pressed={onlyDay === only} onClick={() => setOnlyDay(only)}
+                  style={{ borderColor: 'var(--dark)', background: onlyDay === only ? 'var(--dark)' : 'transparent', color: onlyDay === only ? 'var(--gold2)' : 'var(--dark)' }}>
+                  {only ? `Ce ${longDay(day.day).split(' ')[0].toLowerCase()} seulement` : `Tous les ${DAYS_PLURAL[wd]}`}
+                </button>
               ))}
-              {v.rows.some((r: any) => r.need === 0 && r.planned > 0 && !r.suggest) && (
-                <div className="small" style={{ opacity: 0.8 }}>Au planning mais pas demandé dans vos besoins : {v.rows.filter((r: any) => r.need === 0 && r.planned > 0 && !r.suggest).map((r: any) => `${r.names.join(', ')} (${r.poste.toLowerCase()})`).join(' · ')}. Si ce poste est nécessaire à ce service, mettez-le dans vos besoins plus bas.</div>
-              )}
+            </div>
+          )}
+          {day.services.map((v: any) => (
+            <div key={v.id} className="stack" style={{ gap: 4, borderTop: '1px solid #c9a75a66', paddingTop: 8 }}>
+              <div className="row between" style={{ gap: 8 }}>
+                <b>{v.label} · {svcHours(v)}</b>
+                {s.canEditNeeds
+                  ? <span className="row" style={{ gap: 6, flexWrap: 'nowrap' }}><span className="small">Il faut</span><Stepper dark value={v.need} label={`${v.label}, ${onlyDay ? 'ce jour seulement' : `tous les ${DAYS_PLURAL[wd]}`}`} onChange={(n) => change(onlyDay ? [day.day] : [`w${wd}`], v.id, n)} /></span>
+                  : <b>Il faut {v.need}</b>}
+              </div>
+              <div className="small"><b style={{ color: v.gap ? '#9a3412' : v.need ? '#166534' : undefined }}>{v.need ? (v.gap ? `${v.staff} prévu${v.staff > 1 ? 's' : ''} : il en manque ${v.gap}` : `${v.staff} prévu${v.staff > 1 ? 's' : ''} : complet${v.extra ? `, ${v.extra} en plus` : ''}`) : `${v.staff} prévu${v.staff > 1 ? 's' : ''}`}</b></div>
+              {v.groups.length > 0 && <div className="small">{v.groups.map((g: any) => `${g.poste} : ${g.names.join(', ')}`).join(' · ')}</div>}
+              {v.gap > 0 && <div className="small" style={{ color: '#7c2d12' }}>{v.free.length ? `Libres et reposés ce jour-là : ${v.free.map((f: any) => `${f.name}${f.poste ? ` (${f.poste.toLowerCase()})` : ''}`).join(', ')}.` : 'Personne de libre et reposé : prévoir un extra ou un intérimaire.'}</div>}
+              {v.rooms && v.rooms.need > v.rooms.planned && <div className="small" style={{ opacity: 0.85 }}>Chambres : il faudrait {v.rooms.need} personnes aux {v.rooms.poste.toLowerCase()}, {v.rooms.planned} prévue{v.rooms.planned > 1 ? 's' : ''}.</div>}
             </div>
           ))}
-          <div className="row">
-            <button className="btn small" style={{ background: 'var(--dark)', color: 'var(--gold2)' }} onClick={() => setEditDay(!editDay)}>{editDay ? 'Fermer' : 'Changer les besoins de ce jour seulement'}</button>
-            {day.custom && <button className="btn small" disabled={a.busy} style={{ borderColor: 'var(--dark)', color: 'var(--dark)' }} onClick={() => a.run(async () => { await api('/api/manager', { action: 'needs-reset-day', day: day.day }); await reload(); })}>Revenir à la semaine type</button>}
-          </div>
+          {day.custom && s.canEditNeeds && <div className="row"><button className="btn small" disabled={a.busy} style={{ borderColor: 'var(--dark)', color: 'var(--dark)' }} onClick={() => a.run(async () => { await api('/api/manager', { action: 'needs-reset-day', day: day.day }); await reload(); })}>Revenir aux nombres habituels</button></div>}
           <div className="err" role="alert">{a.err}</div>
         </div>
       </div>
 
-      {editDay && (
-        <div className="card line stack">
-          <h3>Besoins du {longDay(day.day).toLowerCase()} seulement</h3>
-          <div className="soft small">Pour un jour qui sort de l’ordinaire (un groupe, un jour férié, une fermeture). Les autres semaines ne changent pas. Le tableau du haut se met à jour à chaque − ou +.</div>
-          <NeedsGrid key={'d' + day.day} services={s.services} postes={s.postes} needs={day.needs} day={day} onChange={(needs: any) => change(day.day, needs)} />
-          <SaveState state={saving} />
-        </div>
-      )}
-
-      <div className="card stack">
-        <h3>Vos besoins, service par service (semaine type)</h3>
-        <div className="soft small">C’est ici que vous choisissez combien il vous faut de personnes de chaque poste, à chaque service. Chaque − ou + change tout de suite le tableau du haut, et s’enregistre tout seul.{s.housekeeping ? ` Pour « ${s.housekeeping.poste} », le calcul des chambres vous propose aussi un chiffre chaque jour.` : ''}{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
-        <div className="chips">
-          {WEEKDAYS.map((w, i) => <button key={w} type="button" className="chip" aria-pressed={weekday === i} onClick={() => pickWeekday(i)}>{w}</button>)}
-        </div>
-        {(() => {
-          const scope = `w${weekday}`;
-          const thisDay = s.days.find((x: any) => weekdayOf(x.day) === weekday);
-          return (
-            <>
-              <NeedsGrid key={'w' + weekday} services={s.services} postes={s.postes} needs={s.week[scope]} day={thisDay && !thisDay.custom ? thisDay : null} onChange={(needs: any) => change(scope, needs)} />
-              {thisDay?.custom && <div className="small" style={{ color: 'var(--gold2)' }}>Le {longDay(thisDay.day).toLowerCase()} a des besoins spéciaux : la semaine type ne change pas ce jour-là.</div>}
-              <div className="row" style={{ gap: 8 }}>
-                <SaveState state={saving} />
-                <CopyNeeds scope={scope} label={WEEKDAYS[weekday]} needs={s.week[scope]} reload={reload} />
-              </div>
-            </>
-          );
-        })()}
-      </div>
       <Services s={s} reload={reload} />
     </div>
   );
@@ -314,72 +292,6 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
 
 function SaveState({ state }: { state: string }) {
   return <span className="small" style={{ color: state === 'error' ? 'var(--warn)' : 'var(--mute)' }}>{state === 'saving' ? 'Enregistrement…' : state === 'saved' ? '✓ Enregistré' : state === 'error' ? 'Pas enregistré : réessayez.' : ''}</span>;
-}
-
-function CopyNeeds({ scope, label, needs, reload }: any) {
-  const [done, setDone] = useState('');
-  const a = useAction();
-  const copy = (to: string[], what: string) => a.run(async () => { await api('/api/manager', { action: 'needs-save', scope, copyTo: to, needs }); setDone(what); await reload(); });
-  return (
-    <div className="row small" style={{ gap: 6 }}>
-      <span className="mute">Copier les besoins du {label.toLowerCase()} sur :</span>
-      <button type="button" className="btn small" disabled={a.busy} onClick={() => copy(['w0', 'w1', 'w2', 'w3', 'w4'], 'du lundi au vendredi')}>Lundi → vendredi</button>
-      <button type="button" className="btn small" disabled={a.busy} onClick={() => copy(['w5', 'w6'], 'samedi et dimanche')}>Week-end</button>
-      <button type="button" className="btn small" disabled={a.busy} onClick={() => copy(['w0', 'w1', 'w2', 'w3', 'w4', 'w5', 'w6'], 'tous les jours')}>Tous les jours</button>
-      {done && <span className="note">Copié sur {done}.</span>}
-      <span className="err">{a.err}</span>
-    </div>
-  );
-}
-
-function NeedsGrid({ services, postes, needs, day, onChange }: any) {
-  const [rows, setRows] = useState<string[]>(postes);
-  const [add, setAdd] = useState('');
-  useEffect(() => { setRows((cur) => [...postes, ...cur.filter((p) => !postes.includes(p))]); }, [postes]);
-  const g = needs || {};
-  const val = (svc: string, p: string) => g[svc]?.[p] ?? 0;
-  const set = (svc: string, p: string, n: number) => onChange({ ...g, [svc]: { ...(g[svc] || {}), [p]: Math.max(0, Math.min(50, n)) } });
-  // Combien sont prévus au planning ce jour-là, pour ce poste et ce service.
-  const planned = (svc: string, p: string) => day ? (day.services.find((v: any) => v.id === svc)?.rows.find((r: any) => r.poste === p)?.planned ?? 0) : null;
-  const addRow = () => { const p = add.trim(); if (p && !rows.some((r) => r.toLowerCase() === p.toLowerCase())) setRows([...rows, p]); setAdd(''); };
-  return (
-    <div className="stack" style={{ gap: 10 }}>
-      <div className="scroll">
-        <table className="tbl">
-          <thead><tr><th>Poste</th>{services.map((v: any) => <th key={v.id} style={{ textAlign: 'center' }}>{v.label}</th>)}</tr></thead>
-          <tbody>
-            {rows.map((p) => (
-              <tr key={p}>
-                <td><b>{p}</b></td>
-                {services.map((v: any) => {
-                  const n = val(v.id, p), pl = planned(v.id, p);
-                  return (
-                    <td key={v.id} style={{ textAlign: 'center' }}>
-                      <div className="row" style={{ gap: 6, justifyContent: 'center', flexWrap: 'nowrap' }}>
-                        <button type="button" className="btn small" aria-label={`Un ${p} de moins au service ${v.label}`} onClick={() => set(v.id, p, n - 1)} style={{ minWidth: 40, padding: 0 }}>−</button>
-                        <b style={{ minWidth: 24, fontSize: 18, color: n ? 'var(--gold2)' : 'var(--mute)' }} aria-live="polite">{n}</b>
-                        <button type="button" className="btn small" aria-label={`Un ${p} de plus au service ${v.label}`} onClick={() => set(v.id, p, n + 1)} style={{ minWidth: 40, padding: 0 }}>+</button>
-                      </div>
-                      {pl != null && (n > 0 || pl > 0) && (
-                        <div className="small" style={{ marginTop: 4, color: pl < n ? 'var(--warn)' : 'var(--mute)' }}>{pl} prévu{pl > 1 ? 's' : ''}{pl < n ? ` · il en manque ${n - pl}` : pl > n ? ` · ${pl - n} en plus` : ''}</div>
-                      )}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {day && <div className="mute small">Sous chaque chiffre : combien sont prévus au planning le {longDay(day.day).toLowerCase()}.</div>}
-      {!rows.length && <div className="mute small">Aucun poste pour l’instant : indiquez le poste de chacun dans Équipe, ou ajoutez-en un ici.</div>}
-      <div className="row">
-        <input className="input" aria-label="Ajouter un poste" placeholder="Ajouter un poste (ex. Runner)" value={add} onChange={(e) => setAdd(e.target.value)} maxLength={40}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addRow(); } }} style={{ maxWidth: 260 }} />
-        <button type="button" className="btn small" onClick={addRow} disabled={!add.trim()}>Ajouter</button>
-      </div>
-    </div>
-  );
 }
 
 function Services({ s, reload }: any) {
