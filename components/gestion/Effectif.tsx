@@ -40,29 +40,29 @@ function Rooms({ d, start, goTeam, load }: any) {
     <div className="stack" style={{ gap: 18 }}>
       <div className="row between">
         <div>
-          <h2>{!d.filled ? `${poste} : selon les chambres à faire` : d.gap ? `${poste} : il manque ${d.gap} ${d.gap > 1 ? 'journées' : 'journée'} de travail` : `${poste} : l'équipe est au complet`}</h2>
-          <div className="soft" style={{ marginTop: 6 }}>{!d.filled ? 'Entrez les départs et les recouches prévus pour chaque jour.' : d.gap ? `Soit environ ${d.interimsNeeded} ${d.interimsNeeded > 1 ? 'intérimaires' : 'intérimaire'} à 5 jours.` : 'Personne ne manque cette semaine.'}</div>
+          <h2>{poste} : ce que demandent les chambres</h2>
+          <div className="soft" style={{ marginTop: 6 }}>Une aide pour décider : tapez les départs et les recouches, Relève calcule combien il faudrait de personnes. Le chiffre retenu reste celui de vos besoins.</div>
         </div>
       </div>
 
       <div className="row" style={{ alignItems: 'flex-start', gap: 20 }}>
         <div className="card scroll" style={{ flex: '999 1 560px', padding: '8px 12px' }}>
           <table className="tbl">
-            <thead><tr><th>Jour</th><th className="num">Départs</th><th className="num">Recouches</th><th className="num">Besoin</th><th className="num">Prévus</th><th className="num">Manque</th></tr></thead>
+            <thead><tr><th>Jour</th><th className="num">Départs</th><th className="num">Recouches</th><th className="num">Il faudrait</th><th className="num">Vos besoins</th><th className="num">Prévues</th></tr></thead>
             <tbody>
               {d.days.map((x: any) => (
                 <tr key={x.day} onClick={() => setSel(x.day)} style={{ cursor: 'pointer', background: x.day === day.day ? '#211c13' : undefined }}>
                   <td><b>{shortDay(x.day)}</b></td>
                   <td className="num"><input className="input mini" type="number" min={0} aria-label={`Départs ${longDay(x.day)}`} defaultValue={x.departs} key={'d' + x.day + x.departs} onBlur={(e) => saveOcc(x, 'departs', e.target.value)} /></td>
                   <td className="num"><input className="input mini" type="number" min={0} aria-label={`Recouches ${longDay(x.day)}`} defaultValue={x.recouches} key={'r' + x.day + x.recouches} onBlur={(e) => saveOcc(x, 'recouches', e.target.value)} /></td>
-                  <td className="num">{x.need}</td>
+                  <td className="num" style={{ fontWeight: 700, color: x.need > x.planned ? 'var(--warn)' : undefined }}>{x.minutes ? x.need : '—'}</td>
+                  <td className="num">{x.asked}</td>
                   <td className="num">{x.planned}</td>
-                  <td className="num" style={{ fontWeight: 700, color: x.gap ? 'var(--warn)' : 'var(--ok)' }}>{x.gap ? `− ${x.gap}` : 'OK'}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <div className="mute small" style={{ padding: '8px 4px' }}>Ce besoin est repris dans le tableau des services, au service où se font les chambres.</div>
+          <div className="mute small" style={{ padding: '8px 4px' }}>« Il faudrait » en orange : les chambres demandent plus de monde que prévu ce jour-là.</div>
         </div>
 
         <div className="stack" style={{ flex: '1 1 300px' }}>
@@ -72,10 +72,10 @@ function Rooms({ d, start, goTeam, load }: any) {
             <div className="row between"><span>{day.recouches} recouches × {o.min_recouche} min</span><b>{day.recouches * o.min_recouche} min</b></div>
             <div className="row between"><span>÷ {fmtMin(o.work_minutes)} de travail par personne</span><b>{dec(day.raw)}</b></div>
             <div className="card" style={{ background: 'var(--dark)', color: 'var(--gold2)', padding: '10px 14px', fontWeight: 600 }}>
-              {day.need ? `Il faut ${day.need} ${day.need > 1 ? 'personnes' : 'personne'}, ${day.planned} ${day.planned > 1 ? 'sont prévues' : 'est prévue'}${day.gap ? ` : il en manque ${day.gap}.` : '.'}` : 'Aucune chambre à faire ce jour-là.'}
+              {day.need ? `D’après les chambres, il faudrait ${day.need} ${day.need > 1 ? 'personnes' : 'personne'} ; ${day.planned} ${day.planned > 1 ? 'sont prévues' : day.planned ? 'est prévue' : 'de prévue'}.` : 'Aucune chambre à faire ce jour-là.'}
             </div>
             {day.names.length > 0 && <div className="small">Prévues{day.service ? ` au service ${day.service.toLowerCase()}` : ''} : {day.names.join(', ')}</div>}
-            {day.gap > 0 && <div className="small">{day.free.length ? `Libre et reposé ce jour-là : ${day.free.join(', ')}.` : 'Personne de libre aux étages ce jour-là : prévoir un extra ou un intérimaire.'}</div>}
+            {day.gap > 0 && <div className="small">{day.free.length ? `Libre et reposé ce jour-là : ${day.free.join(', ')}.` : 'Personne de libre aux étages ce jour-là : prévoir un extra ou un intérimaire.'} Vous décidez : le chiffre retenu est celui de vos besoins ({day.asked}).</div>}
           </div>
           <Reglages org={o} reload={load} />
         </div>
@@ -184,19 +184,26 @@ function Staffing({ s, start, setStart, reload }: any) {
           {day.services.map((v: any) => (
             <div key={v.id} className="stack" style={{ gap: 4 }}>
               <div className="row between"><b>{v.label} · {svcHours(v)}</b><b style={{ color: v.gap ? '#9a3412' : '#166534' }}>{v.gap ? `il manque ${v.gap}` : v.need ? 'complet' : ''}</b></div>
-              {v.rows.filter((r: any) => r.need > 0).length === 0 && <div className="small">Aucun besoin indiqué pour ce service.</div>}
-              {v.rows.filter((r: any) => r.need > 0).map((r: any) => (
+              {v.rows.filter((r: any) => r.need > 0 || r.suggest).length === 0 && <div className="small">Aucun besoin indiqué pour ce service.</div>}
+              {v.rows.filter((r: any) => r.need > 0 || r.suggest).map((r: any) => (
                 <div key={r.poste} className="small" style={{ borderTop: '1px solid #c9a75a66', paddingTop: 4 }}>
                   <div className="row between" style={{ flexWrap: 'nowrap', gap: 8 }}>
                     <b>{r.poste}</b>
                     <b style={{ whiteSpace: 'nowrap', color: r.gap ? '#9a3412' : undefined }}>{r.planned} sur {r.need}</b>
                   </div>
-                  <div>{r.names.length ? r.names.join(', ') : 'Personne de prévu'}{r.gap ? <b style={{ color: '#9a3412' }}> · il en manque {r.gap}</b> : null}{r.auto ? <span style={{ opacity: 0.7 }}> · calculé d’après les chambres</span> : null}</div>
+                  <div>{r.names.length ? r.names.join(', ') : 'Personne de prévu'}{r.gap ? <b style={{ color: '#9a3412' }}> · il en manque {r.gap}</b> : r.extra ? <span> · {r.extra} en plus de votre besoin</span> : null}</div>
+                  {r.suggest != null && r.suggest !== r.need && (
+                    <div className="row" style={{ gap: 8, marginTop: 2 }}>
+                      <span>D’après les chambres à faire, il en faudrait {r.suggest}.</span>
+                      <button className="btn small" disabled={a.busy} style={{ minHeight: 30, padding: '2px 12px', borderColor: 'var(--dark)', color: 'var(--dark)' }}
+                        onClick={() => a.run(async () => { const needs = JSON.parse(JSON.stringify(day.needs)); needs[r.svcId] = { ...(needs[r.svcId] || {}), [r.poste]: r.suggest }; await api('/api/manager', { action: 'needs-save', scope: day.day, needs }); await reload(); })}>Mettre {r.suggest} ce jour-là</button>
+                    </div>
+                  )}
                   {r.gap > 0 && <div style={{ color: '#7c2d12' }}>{r.free.length ? `Libre et reposé ce jour-là : ${r.free.join(', ')}.` : 'Personne de libre à ce poste : prévoir un extra ou un intérimaire.'}</div>}
                 </div>
               ))}
-              {v.rows.some((r: any) => r.need === 0 && r.planned > 0) && (
-                <div className="small" style={{ opacity: 0.75 }}>En plus, sans besoin indiqué : {v.rows.filter((r: any) => r.need === 0 && r.planned > 0).map((r: any) => `${r.names.join(', ')} (${r.poste.toLowerCase()})`).join(' · ')}.</div>
+              {v.rows.some((r: any) => r.need === 0 && r.planned > 0 && !r.suggest) && (
+                <div className="small" style={{ opacity: 0.8 }}>Au planning mais pas demandé dans vos besoins : {v.rows.filter((r: any) => r.need === 0 && r.planned > 0 && !r.suggest).map((r: any) => `${r.names.join(', ')} (${r.poste.toLowerCase()})`).join(' · ')}. Si ce poste est nécessaire à ce service, mettez-le dans vos besoins plus bas.</div>
               )}
             </div>
           ))}
@@ -232,7 +239,7 @@ function WeekNeeds({ s, reload, start }: any) {
   return (
     <div className="card stack">
       <h3>Vos besoins, service par service (semaine type)</h3>
-      <div className="soft small">Combien il vous faut de personnes de chaque poste, à chaque service. Ces chiffres valent pour toutes les semaines.{s.housekeeping ? ` Pour « ${s.housekeeping.poste} », les jours où vous tapez départs et recouches, le chiffre est calculé tout seul.` : ''}{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
+      <div className="soft small">Combien il vous faut de personnes de chaque poste, à chaque service. Ces chiffres valent pour toutes les semaines.{s.housekeeping ? ` Pour « ${s.housekeeping.poste} », le calcul des chambres vous propose aussi un chiffre chaque jour.` : ''}{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
       <div className="chips">
         {WEEKDAYS.map((w, i) => <button key={w} type="button" className="chip" aria-pressed={wd === i} onClick={() => { setWd(i); setSaved(''); }}>{w}</button>)}
       </div>

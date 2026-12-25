@@ -25,37 +25,39 @@ const shiftsOf = (cfg: Cfg, ch: string): Shift[] => { const x = cfg.shifts[ch]; 
 type Say = (conv: string, who: string, body: string, ago: string) => Promise<any>;
 type Ctx = { c: any; org: string; manager: string; ids: Record<string, string>; group: (name: string, members: string[]) => Promise<string>; conv: (name: string) => Promise<string>; read: (conv: string, who: string, ago: string) => Promise<any> };
 
-// Hôtel inventé de 9 personnes : réception jour et nuit, étages le matin, un chef au restaurant.
-// Les chambres tapées chaque jour donnent le besoin aux étages ; vendredi, il manque une femme de chambre.
+// Hôtel inventé de 10 personnes : réception jour et nuit, étages le matin, un chef au restaurant.
+// Tous les besoins de la semaine sont couverts ; vendredi, les chambres demanderaient une personne de plus aux étages.
 const HOTEL: Cfg = {
   org: 'Hôtel Sérénade', kind: 'Hôtel',
   team: [
     ['Inès Morel', 'Réception', 'salarie', 'MMMRRMM', '2580'],
     ['Chloé Martin', 'Réception', 'salarie', 'SRRMMSS', '4826'],
-    ['Mehdi Saïdi', 'Réception', 'salarie', 'MSSSNRR', '9137'],
+    ['Mehdi Saïdi', 'Réception', 'salarie', 'MSSSSRR', '9137'],
     ['Hugo Perrin', 'Réception', 'salarie', 'NNNRRNN', '3141'],
+    ['Samir Belaïd', 'Réception', 'salarie', 'RRRNNRR', '5862'],
     ['Awa Diallo', 'Étages', 'salarie', 'MMRMMMR', '5719'],
     ['Léa Fontaine', 'Étages', 'salarie', 'RMMMRMM', '6093'],
     ['Fatou Camara', 'Étages', 'interim', 'MRMRMMM', '7350'],
     ['Nora Petit', 'Étages', 'salarie', 'RRRRRRR', '2204'],
-    ['Thomas Girard', 'Chef de cuisine', 'salarie', 'SSRJSSR', '8462'],
+    ['Thomas Girard', 'Chef de cuisine', 'salarie', 'SSRSSSR', '8462'],
   ],
   shifts: { M: ['Matin', '07:00', '14:30'], S: ['Soir', '14:30', '22:00'], N: ['Nuit', '22:00', '05:30'], J: ['Journée', '10:00', '18:00'] },
   lastWeek: {},
   newcomer: { name: 'Nora Petit', inDays: 'next-monday' },
-  needs: () => ({ matin: { 'Réception': 1, 'Étages': 2 }, soir: { 'Réception': 1 }, nuit: { 'Réception': 1 } }),
+  // Le restaurant de l'hôtel est fermé le mercredi et le dimanche soir : pas de chef ces soirs-là.
+  needs: (d) => ({ matin: { 'Réception': 1, 'Étages': 2 }, soir: { 'Réception': 1, 'Chef de cuisine': d === 2 || d === 6 ? 0 : 1 }, nuit: { 'Réception': 1 } }),
   seen: ['Hugo Perrin', 'Chloé Martin', 'Mehdi Saïdi', 'Awa Diallo', 'Thomas Girard'],
   leads: { 'Awa Diallo': ['Étages'] },
-  cost: { 'Inès Morel': 17.5, 'Chloé Martin': 16.8, 'Mehdi Saïdi': 17.9, 'Hugo Perrin': 18.4, 'Awa Diallo': 21, 'Léa Fontaine': 16.2, 'Fatou Camara': 24, 'Nora Petit': 16.2, 'Thomas Girard': 28.5 },
-  partTime: {},
+  cost: { 'Inès Morel': 17.5, 'Chloé Martin': 16.8, 'Mehdi Saïdi': 17.9, 'Hugo Perrin': 18.4, 'Samir Belaïd': 18.6, 'Awa Diallo': 21, 'Léa Fontaine': 16.2, 'Fatou Camara': 24, 'Nora Petit': 16.2, 'Thomas Girard': 28.5 },
+  partTime: { 'Samir Belaïd': 15 },
   ca: [1650, 1480, 1720, 1560, 2350, 2900, 2100], ratio: 30,
   occupancy: async (c, org, mon) => {
     const OCC = [[8, 14], [6, 16], [9, 12], [7, 15], [18, 16], [22, 20], [13, 8]];
     for (let i = 0; i < 7; i++)
       await c.query('insert into occupancy(org_id, day, departs, recouches) values ($1, $2, $3, $4)', [org, addDays(mon, i), OCC[i][0], OCC[i][1]]);
   },
-  // Brouillon : Hugo ajouté jeudi soir à la réception de nuit (personne n'y était), mais il n'aurait plus qu'un jour de repos.
-  unpublished: { who: 'Hugo Perrin', day: 3, to: ['Nuit', '22:00', '05:30'] },
+  // Brouillon pas encore publié : Samir ajouté mercredi soir à la réception de nuit, en renfort.
+  unpublished: { who: 'Samir Belaïd', day: 2, to: ['Nuit', '22:00', '05:30'] },
   messages: async (say, { manager, ids, group, conv }) => {
     const annonces = await conv('Annonces'), equipe = await conv("Toute l'équipe");
     const etages = await group('Étages', [manager, ids['Awa Diallo'], ids['Léa Fontaine'], ids['Fatou Camara']]);
@@ -87,20 +89,21 @@ const RESTAURANT: Cfg = {
   // M = midi, S = soir, C = coupure (midi + soir), R = repos
   team: [
     ['Nadia Belkacem', 'Manager', 'salarie', 'CCRRSSC', '2468'],
-    ['Marc Lefèvre', 'Manager', 'salarie', 'RRCCCSR', '1793'],
+    ['Marc Lefèvre', 'Manager', 'salarie', 'RRCCCCR', '1793'],
     ['Julien Roche', 'Chef de cuisine', 'salarie', 'RRCSSCM', '1357'],
     ['Inès Morel', 'Serveur', 'salarie', 'SSRRCSC', '2580'],
-    ['Hugo Perrin', 'Serveur', 'salarie', 'MMCCRCR', '3141'],
+    ['Hugo Perrin', 'Serveur', 'salarie', 'MMCRSCR', '3141'],
     ['Sarah Lopez', 'Serveur', 'salarie', 'RRRRRRR', '6620'],
-    ['Fatou Camara', 'Serveur', 'interim', 'RRRSSCC', '7350'],
-    ['Yanis Haddad', 'Runner', 'salarie', 'CCRRCSR', '9024'],
-    ['Kévin Moreau', 'Runner', 'salarie', 'RRCCSSS', '4471'],
+    ['Fatou Camara', 'Serveur', 'interim', 'RRRCSCC', '7350'],
+    ['Yanis Haddad', 'Runner', 'salarie', 'CCRRCSM', '9024'],
+    ['Kévin Moreau', 'Runner', 'salarie', 'RRCCSCS', '4471'],
     ['Chloé Martin', 'Bar', 'salarie', 'RRRRSSC', '4826'],
     ['Thomas Girard', 'Cuisinier', 'salarie', 'RRCCSSE', '8462'],
     ['Mamadou Sy', 'Cuisinier', 'salarie', 'CCRRCRS', '6093'],
     ['Amine Bensaïd', 'Cuisinier', 'salarie', 'RRSSMCM', '5308'],
     ['Léo Petit', 'Plongeur', 'salarie', 'PPPRRPP', '5719'],
-    ['Ibrahim Koné', 'Plongeur', 'salarie', 'SSRCCSR', '3986'],
+    ['Ibrahim Koné', 'Plongeur', 'salarie', 'SSRSCSR', '3986'],
+    ['Kofi Mensah', 'Plongeur', 'salarie', 'RRSMRRS', '6475'],
   ],
   shifts: { M: MIDI, S: SOIR, C: [MIDI, SOIR], E: ['Ouverture', '09:00', '15:30'], P: ['Midi court', '11:00', '15:00'] },
   services: [{ id: 'midi', label: 'Midi', start: '10:45', end: '15:30' }, { id: 'soir', label: 'Soir', start: '18:15', end: '23:45' }],
@@ -115,17 +118,17 @@ const RESTAURANT: Cfg = {
   leads: { 'Nadia Belkacem': ['Serveur', 'Runner', 'Bar'], 'Marc Lefèvre': ['Serveur', 'Runner', 'Bar'], 'Julien Roche': ['Cuisinier', 'Plongeur'] },
   cost: {
     'Nadia Belkacem': 22.5, 'Marc Lefèvre': 22, 'Julien Roche': 27, 'Inès Morel': 17.2, 'Hugo Perrin': 17.8, 'Sarah Lopez': 16.8, 'Fatou Camara': 23.5,
-    'Yanis Haddad': 16.4, 'Kévin Moreau': 16.4, 'Chloé Martin': 16.9, 'Thomas Girard': 19.5, 'Mamadou Sy': 18, 'Amine Bensaïd': 18.2, 'Léo Petit': 9.8, 'Ibrahim Koné': 15.9,
+    'Yanis Haddad': 16.4, 'Kévin Moreau': 16.4, 'Chloé Martin': 16.9, 'Thomas Girard': 19.5, 'Mamadou Sy': 18, 'Amine Bensaïd': 18.2, 'Léo Petit': 9.8, 'Ibrahim Koné': 15.9, 'Kofi Mensah': 15.9,
   },
-  partTime: { 'Chloé Martin': 21, 'Léo Petit': 20 },
+  partTime: { 'Chloé Martin': 21, 'Léo Petit': 20, 'Kofi Mensah': 16 },
   minor: 'Léo Petit',
   ca: [2900, 2800, 3300, 3500, 5600, 7400, 5200], ratio: 32,
   occupancy: async () => {},
-  // Brouillon pas encore publié : Hugo ajouté vendredi soir (il manquait un serveur), mais il n'aurait plus qu'un jour de repos.
-  unpublished: { who: 'Hugo Perrin', day: 4, to: SOIR },
+  // Brouillon pas encore publié : Chloé ajoutée au bar jeudi soir.
+  unpublished: { who: 'Chloé Martin', day: 3, to: SOIR },
   messages: async (say, { manager, ids, group, conv }) => {
     const annonces = await conv('Annonces'), equipe = await conv("Toute l'équipe");
-    const cuisine = await group('Cuisine', [manager, ids['Julien Roche'], ids['Thomas Girard'], ids['Mamadou Sy'], ids['Amine Bensaïd'], ids['Léo Petit'], ids['Ibrahim Koné']]);
+    const cuisine = await group('Cuisine', [manager, ids['Julien Roche'], ids['Thomas Girard'], ids['Mamadou Sy'], ids['Amine Bensaïd'], ids['Léo Petit'], ids['Ibrahim Koné'], ids['Kofi Mensah']]);
     await say(annonces, manager, 'Bonjour à tous ! Samedi soir on attend 260 couverts (un groupe de 40 à 20 h). Briefing à 17 h 45, merci d’être à l’heure.', '3 hours');
     await say(equipe, ids['Inès Morel'], "Quelqu'un peut échanger son service de vendredi midi avec moi ? J'ai un rendez-vous.", '2 hours');
     await say(equipe, ids['Kévin Moreau'], 'Moi je peux, je prends ton midi et tu prends mon dimanche soir.', '1 hour 50 minutes');
