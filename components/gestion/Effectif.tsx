@@ -130,7 +130,7 @@ function Reglages({ org, reload }: any) {
 }
 
 const svcHours = (x: any) => `${x.start.replace(':', ' h ')} – ${x.end.replace(':', ' h ')}`.replace(/ h 00/g, ' h');
-const missing = (rows: any[]) => rows.filter((r) => r.gap > 0).map((r) => `${r.poste} (${r.gap})`).join(', ');
+const missing = (v: any) => [...v.rows.filter((r: any) => r.gap > 0).map((r: any) => `${r.poste} (${r.gap})`), ...(v.open ? [`sans poste précis (${v.open})`] : [])].join(', ');
 
 /** Combien il faut de personnes par poste à chaque service, et qui est prévu au planning. */
 const weekdayOf = (day: string) => (new Date(day + 'T12:00:00Z').getUTCDay() + 6) % 7;
@@ -147,7 +147,7 @@ function applyNeeds(src: any, scope: string, needs: Record<string, Record<string
     for (const v of d.services) {
       const want = needs[v.id] || {};
       for (const [poste, n] of Object.entries(want)) {
-        if (n > 0 && !v.rows.some((r: any) => r.poste === poste)) v.rows.push({ poste, need: 0, planned: 0, names: [], free: [], suggest: null, extra: 0, svcId: v.id });
+        if (poste !== '*' && n > 0 && !v.rows.some((r: any) => r.poste === poste)) v.rows.push({ poste, need: 0, planned: 0, names: [], free: [], suggest: null, extra: 0, svcId: v.id });
       }
       for (const r of v.rows) {
         r.need = want[r.poste] ?? 0;
@@ -155,10 +155,18 @@ function applyNeeds(src: any, scope: string, needs: Record<string, Record<string
         r.extra = Math.max(0, r.planned - r.need);
       }
       v.rows = v.rows.filter((r: any) => r.need > 0 || r.planned > 0 || (r.suggest ?? 0) > 0);
-      v.need = v.rows.reduce((t: number, r: any) => t + r.need, 0);
-      v.planned = v.rows.reduce((t: number, r: any) => t + Math.min(r.planned, r.need), 0);
-      v.gap = v.rows.reduce((t: number, r: any) => t + r.gap, 0);
+      // Même calcul que le serveur : le total du service, s'il dépasse la somme des postes, laisse des places sans poste précis.
+      const total = want['*'] > 0 ? want['*'] : null;
+      const sumNeed = v.rows.reduce((t: number, r: any) => t + r.need, 0);
+      const extraStaff = v.rows.reduce((t: number, r: any) => t + Math.max(0, r.planned - r.need), 0);
+      v.total = total;
+      v.free = total != null ? Math.max(0, total - sumNeed) : 0;
+      v.open = Math.max(0, v.free - extraStaff);
+      v.need = Math.max(total ?? 0, sumNeed);
+      v.gap = v.rows.reduce((t: number, r: any) => t + r.gap, 0) + v.open;
+      v.planned = v.need - v.gap;
       v.staff = v.rows.reduce((t: number, r: any) => t + r.planned, 0);
+      if (!v.openFree) v.openFree = [];
     }
     d.gap = d.services.reduce((t: number, v: any) => t + v.gap, 0);
   }
@@ -200,7 +208,7 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
     }, 500);
   };
 
-  const worst = s.days.flatMap((d: any) => d.services.filter((v: any) => v.gap > 0).map((v: any) => `${longDay(d.day).split(' ')[0]} ${v.label.toLowerCase()} : ${missing(v.rows)}`));
+  const worst = s.days.flatMap((d: any) => d.services.filter((v: any) => v.gap > 0).map((v: any) => `${longDay(d.day).split(' ')[0]} ${v.label.toLowerCase()} : ${missing(v)}`));
   const title = !s.hasNeeds ? 'Effectif par service' : s.gap ? `Il manque ${s.gap} ${s.gap > 1 ? 'personnes' : 'personne'} sur les services de la semaine` : 'Tous les services de la semaine sont couverts';
 
   return (
@@ -246,7 +254,8 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
           {day.services.map((v: any) => (
             <div key={v.id} className="stack" style={{ gap: 4 }}>
               <div className="row between"><b>{v.label} · {svcHours(v)}</b><b style={{ color: v.gap ? '#9a3412' : '#166534' }}>{v.gap ? `il manque ${v.gap}` : v.need ? 'complet' : ''}</b></div>
-              {v.rows.filter((r: any) => r.need > 0 || r.suggest).length === 0 && <div className="small">Aucun besoin indiqué pour ce service.</div>}
+              {v.rows.filter((r: any) => r.need > 0 || r.suggest).length === 0 && !v.total && <div className="small">Aucun besoin indiqué pour ce service.</div>}
+              {v.total ? <div className="small">Vous voulez {v.total} {v.total > 1 ? 'personnes' : 'personne'} en tout à ce service.</div> : null}
               {v.rows.filter((r: any) => r.need > 0 || r.suggest).map((r: any) => (
                 <div key={r.poste} className="small" style={{ borderTop: '1px solid #c9a75a66', paddingTop: 4 }}>
                   <div className="row between" style={{ flexWrap: 'nowrap', gap: 8 }}>
@@ -264,8 +273,20 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
                   {r.gap > 0 && r.free && <div style={{ color: '#7c2d12' }}>{r.free.length ? `Libre et reposé ce jour-là : ${r.free.join(', ')}.` : 'Personne de libre à ce poste : prévoir un extra ou un intérimaire.'}</div>}
                 </div>
               ))}
+              {v.free > 0 && (
+                <div className="small" style={{ borderTop: '1px solid #c9a75a66', paddingTop: 4 }}>
+                  <div className="row between" style={{ flexWrap: 'nowrap', gap: 8 }}>
+                    <b>Sans poste précis</b>
+                    <b style={{ whiteSpace: 'nowrap', color: v.open ? '#9a3412' : undefined }}>{v.free - v.open} sur {v.free}</b>
+                  </div>
+                  <div>{v.free > 1 ? `${v.free} places de votre total ne sont attribuées à aucun poste` : 'Une place de votre total n’est attribuée à aucun poste'} : n’importe qui de plus au planning les remplit.{v.open ? <b style={{ color: '#9a3412' }}> Il en manque {v.open}.</b> : null}</div>
+                  {v.open > 0 && <div style={{ color: '#7c2d12' }}>{v.openFree?.length ? `Libre et reposé ce jour-là : ${v.openFree.join(', ')}.` : 'Personne de libre ce jour-là : prévoir un extra ou un intérimaire.'}</div>}
+                </div>
+              )}
               {v.rows.some((r: any) => r.need === 0 && r.planned > 0 && !r.suggest) && (
-                <div className="small" style={{ opacity: 0.8 }}>Au planning mais pas demandé dans vos besoins : {v.rows.filter((r: any) => r.need === 0 && r.planned > 0 && !r.suggest).map((r: any) => `${r.names.join(', ')} (${r.poste.toLowerCase()})`).join(' · ')}. Si ce poste est nécessaire à ce service, mettez-le dans vos besoins plus bas.</div>
+                <div className="small" style={{ opacity: 0.8 }}>{v.free > 0
+                  ? <>En plus des postes demandés, compté{v.rows.filter((r: any) => r.need === 0 && r.planned > 0 && !r.suggest).reduce((t: number, r: any) => t + r.planned, 0) > 1 ? 's' : ''} dans votre total : {v.rows.filter((r: any) => r.need === 0 && r.planned > 0 && !r.suggest).map((r: any) => `${r.names.join(', ')} (${r.poste.toLowerCase()})`).join(' · ')}.</>
+                  : <>Au planning mais pas demandé dans vos besoins : {v.rows.filter((r: any) => r.need === 0 && r.planned > 0 && !r.suggest).map((r: any) => `${r.names.join(', ')} (${r.poste.toLowerCase()})`).join(' · ')}. Si ce poste est nécessaire à ce service, mettez-le dans vos besoins plus bas.</>}</div>
               )}
             </div>
           ))}
@@ -281,14 +302,14 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
         <div className="card line stack">
           <h3>Besoins du {longDay(day.day).toLowerCase()} seulement</h3>
           <div className="soft small">Pour un jour qui sort de l’ordinaire (un groupe, un jour férié, une fermeture). Les autres semaines ne changent pas. Le tableau du haut se met à jour à chaque − ou +.</div>
-          <NeedsGrid key={'d' + day.day} services={s.services} postes={s.postes} needs={day.needs} day={day} onChange={(needs: any) => change(day.day, needs)} />
+          <NeedsGrid key={'d' + day.day} services={s.services} postes={s.postes} needs={day.needs} day={day} canTotal={s.allPostes} onChange={(needs: any) => change(day.day, needs)} />
           <SaveState state={saving} />
         </div>
       )}
 
       <div className="card stack">
         <h3>Vos besoins, service par service (semaine type)</h3>
-        <div className="soft small">C’est ici que vous choisissez combien il vous faut de personnes de chaque poste, à chaque service. Chaque − ou + change tout de suite le tableau du haut, et s’enregistre tout seul.{s.housekeeping ? ` Pour « ${s.housekeeping.poste} », le calcul des chambres vous propose aussi un chiffre chaque jour.` : ''}{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
+        <div className="soft small">{s.allPostes ? 'Faites tourner la roulette à côté de Matin, Soir ou Nuit pour choisir combien il vous faut de personnes en tout à ce service. Puis, avec − et +, répartissez-les par poste. ' : ''}Chaque changement met tout de suite à jour le tableau du haut, et s’enregistre tout seul.{s.housekeeping ? ` Pour « ${s.housekeeping.poste} », le calcul des chambres vous propose aussi un chiffre chaque jour.` : ''}{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
         <div className="chips">
           {WEEKDAYS.map((w, i) => <button key={w} type="button" className="chip" aria-pressed={weekday === i} onClick={() => pickWeekday(i)}>{w}</button>)}
         </div>
@@ -297,7 +318,7 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
           const thisDay = s.days.find((x: any) => weekdayOf(x.day) === weekday);
           return (
             <>
-              <NeedsGrid key={'w' + weekday} services={s.services} postes={s.postes} needs={s.week[scope]} day={thisDay && !thisDay.custom ? thisDay : null} onChange={(needs: any) => change(scope, needs)} />
+              <NeedsGrid key={'w' + weekday} services={s.services} postes={s.postes} needs={s.week[scope]} day={thisDay && !thisDay.custom ? thisDay : null} canTotal={s.allPostes} onChange={(needs: any) => change(scope, needs)} />
               {thisDay?.custom && <div className="small" style={{ color: 'var(--gold2)' }}>Le {longDay(thisDay.day).toLowerCase()} a des besoins spéciaux : la semaine type ne change pas ce jour-là.</div>}
               <div className="row" style={{ gap: 8 }}>
                 <SaveState state={saving} />
@@ -332,7 +353,54 @@ function CopyNeeds({ scope, label, needs, reload }: any) {
   );
 }
 
-function NeedsGrid({ services, postes, needs, day, onChange }: any) {
+/** Une roulette de chiffres, comme sur un cadenas à code : on la fait défiler du doigt, ou on touche le chiffre du dessus ou du dessous. */
+const WH = 26, WMAX = 60;
+function Wheel({ value, onChange, label }: { value: number; onChange: (n: number) => void; label: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const timer = useRef<any>(null);
+  const touching = useRef(false);
+  // Seul un geste de la personne change le chiffre : un défilement venu de la page (mise en page, chargement) remet la roulette en place.
+  const user = useRef(false);
+  const cur = useRef(value);
+  cur.current = value;
+  const at = (n: number, smooth = false) => { const el = ref.current; if (el && Math.abs(el.scrollTop - n * WH) > 1) el.scrollTo({ top: n * WH, behavior: smooth ? 'smooth' : 'auto' }); };
+  useEffect(() => {
+    if (touching.current || user.current) return;
+    at(value);
+    let r2 = 0;
+    const r1 = requestAnimationFrame(() => { at(cur.current); r2 = requestAnimationFrame(() => at(cur.current)); });
+    return () => { cancelAnimationFrame(r1); cancelAnimationFrame(r2); };
+  }, [value]);
+  const settle = () => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      const el = ref.current; if (!el || touching.current) return;
+      if (!user.current) { at(cur.current, true); return; }
+      user.current = false;
+      const n = Math.max(0, Math.min(WMAX, Math.round(el.scrollTop / WH)));
+      at(n, true);
+      if (n !== cur.current) onChange(n);
+    }, 140);
+  };
+  const go = (n: number) => { n = Math.max(0, Math.min(WMAX, n)); at(n, true); if (n !== cur.current) onChange(n); };
+  const grab = () => { user.current = true; };
+  return (
+    <div className="wheel" role="spinbutton" tabIndex={0} aria-label={label} aria-valuemin={0} aria-valuemax={WMAX} aria-valuenow={value}
+      onKeyDown={(e) => { if (e.key === 'ArrowUp') { e.preventDefault(); go(value + 1); } if (e.key === 'ArrowDown') { e.preventDefault(); go(value - 1); } }}>
+      <div ref={ref} className="wheel-track" onScroll={settle} onWheel={grab} onPointerDown={grab}
+        onTouchStart={() => { touching.current = true; grab(); }} onTouchEnd={() => { touching.current = false; settle(); }} onTouchCancel={() => { touching.current = false; settle(); }}>
+        <div style={{ height: WH }} />
+        {Array.from({ length: WMAX + 1 }, (_, n) => (
+          <div key={n} className="wheel-item" aria-hidden="true" onClick={() => go(n)} style={{ color: n === value ? 'var(--gold2)' : undefined, fontWeight: n === value ? 700 : 500 }}>{n}</div>
+        ))}
+        <div style={{ height: WH }} />
+      </div>
+    </div>
+  );
+}
+
+function NeedsGrid({ services, postes, needs, day, canTotal, onChange }: any) {
   const [rows, setRows] = useState<string[]>(postes);
   const [add, setAdd] = useState('');
   useEffect(() => { setRows((cur) => [...postes, ...cur.filter((p) => !postes.includes(p))]); }, [postes]);
@@ -346,7 +414,23 @@ function NeedsGrid({ services, postes, needs, day, onChange }: any) {
     <div className="stack" style={{ gap: 10 }}>
       <div className="scroll">
         <table className="tbl">
-          <thead><tr><th>Poste</th>{services.map((v: any) => <th key={v.id} style={{ textAlign: 'center' }}>{v.label}</th>)}</tr></thead>
+          <thead><tr><th>Poste</th>{services.map((v: any) => {
+            const total = g[v.id]?.['*'] ?? 0;
+            const placed = rows.reduce((t, p) => t + val(v.id, p), 0);
+            return (
+              <th key={v.id} style={{ textAlign: 'center', verticalAlign: 'top' }}>
+                <div className="row" style={{ gap: 8, justifyContent: 'center', flexWrap: 'nowrap', alignItems: 'center' }}>
+                  <span>{v.label}</span>
+                  {canTotal && <Wheel value={total} label={`Nombre de personnes en tout au service ${v.label}`} onChange={(n) => onChange({ ...g, [v.id]: { ...(g[v.id] || {}), '*': n } })} />}
+                </div>
+                {canTotal && total > 0 && (
+                  <div className="small" style={{ fontWeight: 400, marginTop: 4, color: placed === total ? 'var(--ok)' : 'var(--gold2)' }}>
+                    {placed < total ? `${total - placed} à répartir` : placed === total ? 'tout est réparti' : `${placed} par poste, plus que ${total}`}
+                  </div>
+                )}
+              </th>
+            );
+          })}</tr></thead>
           <tbody>
             {rows.map((p) => (
               <tr key={p}>

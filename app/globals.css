@@ -167,3 +167,11 @@ label.field { display: flex; flex-direction: column; gap: 5px; font-size: 15px; 
   .contract-page { padding: 0; }
   .contract-sheet { box-shadow: none; padding: 0; max-width: none; border-radius: 0; }
 }
+/* Roulette de chiffres (comme un cadenas à code) pour le total d'un service */
+.wheel { position: relative; width: 48px; height: 78px; border: 1px solid var(--gold2); border-radius: 10px; background: #15120c; overflow: hidden; flex: none; }
+.wheel::before { content: ''; position: absolute; left: 4px; right: 4px; top: 26px; height: 26px; border-top: 1px solid #c9a75a55; border-bottom: 1px solid #c9a75a55; pointer-events: none; z-index: 1; }
+.wheel::after { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 2; background: linear-gradient(#15120c 0%, #15120c00 34%, #15120c00 66%, #15120c 100%); }
+.wheel:focus-visible { outline: 2px solid var(--gold2); outline-offset: 2px; }
+.wheel-track { height: 100%; overflow-y: scroll; scroll-snap-type: y mandatory; scrollbar-width: none; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+.wheel-track::-webkit-scrollbar { display: none; }
+.wheel-item { height: 26px; line-height: 26px; text-align: center; font-size: 17px; scroll-snap-align: center; color: var(--mute); cursor: pointer; font-variant-numeric: tabular-nums; user-select: none; -webkit-user-select: none; }

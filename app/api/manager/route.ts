@@ -285,9 +285,16 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
   ]);
   const mine = (p: string) => c.all || c.postes.includes(normPoste(p));
   const hkPoste: string | null = act.mode === 'rooms' && org.housekeeping_poste ? org.housekeeping_poste : null;
-  const postes = sortPostes([...people.map((e: any) => e.poste || ''), ...needRows.filter((r) => r.poste !== '_').map((r) => r.poste), ...(hkPoste && roomDays.some((d) => d.minutes) ? [hkPoste] : [])]).filter(mine);
+  const postes = sortPostes([...people.map((e: any) => e.poste || ''), ...needRows.filter((r) => r.poste !== '_' && r.poste !== '*').map((r) => r.poste), ...(hkPoste && roomDays.some((d) => d.minutes) ? [hkPoste] : [])]).filter(mine);
   const needOf = (scope: string, svc: string, p: string) => needRows.find((r) => r.scope === scope && r.service === svc && samePoste(r.poste, p))?.n ?? 0;
-  const grid = (scope: string) => Object.fromEntries(services.map((s) => [s.id, Object.fromEntries(postes.map((p) => [p, needOf(scope, s.id, p)]))]));
+  // Le nombre total de personnes voulu pour un service (la roulette à côté de Matin, Soir…), s'il est choisi.
+  const totalOf = (scope: string, svc: string) => needRows.find((r) => r.scope === scope && r.service === svc && r.poste === '*')?.n ?? null;
+  const grid = (scope: string) => Object.fromEntries(services.map((s) => {
+    const g: Record<string, number> = Object.fromEntries(postes.map((p) => [p, needOf(scope, s.id, p)]));
+    const t = totalOf(scope, s.id);
+    if (t != null) g['*'] = t;
+    return [s.id, g];
+  }));
   const first = (n: string) => n.split(' ')[0];
   const span = (a: string, b: string) => { const x = toMin(a); let y = toMin(b); if (y <= x) y += 1440; return [x, y] as const; };
   // Libre et reposé : pas d'horaire ce jour-là, 11 h de repos avant et après le service (12 h pour un mineur), pas de nuit pour un mineur.
@@ -328,15 +335,21 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
         if (isHk) hkByDay[day] = { planned: who.length, names: who.map((e: any) => first(e.name)), service: svc.label, free, need };
         return { poste: p, need, planned: who.length, names: who.map((e: any) => first(e.name)), gap, extra: Math.max(0, who.length - need), suggest, svcId: svc.id, free };
       }).filter((r) => r.need > 0 || r.planned > 0 || (r.suggest ?? 0) > 0);
-      const need = rows.reduce((a, r) => a + r.need, 0), planned = rows.reduce((a, r) => a + Math.min(r.planned, r.need), 0);
-      return { ...svc, rows, need, planned, gap: rows.reduce((a, r) => a + r.gap, 0), staff: rows.reduce((a, r) => a + r.planned, 0) };
+      // Le total choisi pour le service peut laisser des places « sans poste précis » : n'importe quelle personne en plus les remplit.
+      const total = totalOf(scope, svc.id);
+      const sumNeed = rows.reduce((a, r) => a + r.need, 0), extraStaff = rows.reduce((a, r) => a + Math.max(0, r.planned - r.need), 0);
+      const free = total != null ? Math.max(0, total - sumNeed) : 0;
+      const open = Math.max(0, free - extraStaff);
+      const need = Math.max(total ?? 0, sumNeed), gap = rows.reduce((a, r) => a + r.gap, 0) + open;
+      const openFree = open ? present.filter((e: any) => restedFor(e, day, svc)).map((e: any) => `${first(e.name)}${e.poste ? ` (${String(e.poste).toLowerCase()})` : ''}`) : [];
+      return { ...svc, rows, total, free, open, openFree, need, planned: need - gap, gap, staff: rows.reduce((a, r) => a + r.planned, 0) };
     });
     return { day, custom, needs: grid(scope), services: svcs, gap: svcs.reduce((a, s) => a + s.gap, 0) };
   });
   return {
     services, servicesCustom: Array.isArray(org.services) && org.services.length > 0, postes,
     week: Object.fromEntries(Array.from({ length: 7 }, (_, i) => [scopeOfWeekday(i), grid(scopeOfWeekday(i))])),
-    days, gap: days.reduce((a, d) => a + d.gap, 0), hasNeeds: needRows.some((r) => postes.some((p) => samePoste(p, r.poste))),
+    days, gap: days.reduce((a, d) => a + d.gap, 0), hasNeeds: needRows.some((r) => r.poste === '*' ? r.n > 0 : postes.some((p) => samePoste(p, r.poste))),
     canEditServices: c.owner, allPostes: c.all,
     housekeeping: hkPoste ? { poste: hkPoste, byDay: hkByDay } : null,
   };
@@ -773,6 +786,7 @@ export const POST = guard(async (req) => {
         if (!svcIds.includes(svc)) continue;
         for (const [poste, v] of Object.entries(byPoste as any)) {
           const p = str(poste, 40), n = Math.round(Number(v));
+          if (p === '*') { if (c.all && n >= 0 && n <= 200) rows.push([svc, '*', n]); continue; }
           if (!p || !(n >= 0 && n <= 50)) continue;
           checkPoste(c, p);
           rows.push([svc, p, n]);

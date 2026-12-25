@@ -157,8 +157,12 @@ export async function createDemo(kind: DemoKind = 'hotel') {
       [cfg.org, cfg.kind, newToken(18), JSON.stringify(kind === 'hotel' ? DEFAULT_PRESETS : [MIDI, SOIR].map(([label, start, end]) => ({ label, start, end }))), legal])).rows[0].id;
     if (cfg.services) await c.query('update orgs set services = $1 where id = $2', [JSON.stringify(cfg.services), org]);
     // Les besoins de la semaine type, fixés par la direction : combien de personnes par poste et par service.
-    if (cfg.needs) for (let w = 0; w < 7; w++) for (const [svc, byPoste] of Object.entries(cfg.needs(w))) for (const [poste, n] of Object.entries(byPoste))
-      if (n > 0) await c.query('insert into staff_needs(org_id, scope, service, poste, n) values ($1, $2, $3, $4, $5)', [org, `w${w}`, svc, poste, n]);
+    // Le total de chaque service (la roulette à côté de Matin, Soir…) est égal à la somme des postes : tout est réparti.
+    if (cfg.needs) for (let w = 0; w < 7; w++) for (const [svc, byPoste] of Object.entries(cfg.needs(w))) {
+      const total = Object.values(byPoste).reduce((a, n) => a + n, 0);
+      for (const [poste, n] of [...Object.entries(byPoste), ['*', total] as [string, number]])
+        if (n > 0) await c.query('insert into staff_needs(org_id, scope, service, poste, n) values ($1, $2, $3, $4, $5)', [org, `w${w}`, svc, poste, n]);
+    }
     const manager = (await c.query(`insert into users(org_id, role, name) values ($1, 'manager', 'Karim Benali') returning id`, [org])).rows[0].id;
     // Une demande pour rejoindre l'équipe, pour voir le parcours côté responsable.
     await c.query(
