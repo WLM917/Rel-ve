@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { longDay, shortDay, today } from '@/lib/util';
+import { dayMonth, fmtDay, longDay, shortDay, today } from '@/lib/util';
 import { RULES } from '@/lib/rules';
 import { api, useAction, WeekNav } from '../ui';
 
@@ -18,6 +18,8 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
   const t = today();
   const emp = sel && d.employees.find((e: any) => e.id === sel.userId);
   const inMission = (e: any, day: string) => e.contract !== 'interim' || (day >= e.mission_start && day <= e.mission_end);
+  // Avant sa date d'embauche, une recrue n'est pas planifiable : la case dit quand elle débute.
+  const before = (e: any, day: string) => !!e.hire_date && day < e.hire_date;
 
   return (
     <div className="stack" style={{ gap: 18 }}>
@@ -83,13 +85,14 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
                   <th scope="row" className="who">{e.name}<small>{e.poste || '—'}{e.contract === 'interim' ? ' · intérim' : ''}{e.minor ? ' · moins de 18 ans' : ''}</small></th>
                   {d.days.map((day: string) => {
                     const list = d.shifts.filter((s: any) => s.user_id === e.id && s.day === day);
-                    const ok = inMission(e, day);
+                    const notYet = before(e, day) && list.length === 0;
+                    const ok = inMission(e, day) && !notYet;
                     const pressed = !!sel && sel.userId === e.id && sel.day === day;
                     return (
                       <td key={day}>
-                        <button type="button" className={`cell${ok ? '' : ' off'}`} disabled={!ok} aria-pressed={pressed}
-                          aria-label={`${e.name}, ${longDay(day)}`} onClick={() => setSel({ userId: e.id, day })}>
-                          {!ok ? <span>Hors mission</span> : list.length === 0 ? <span>Repos</span> : list.map((s: any) => (
+                        <button type="button" className={`cell${ok ? '' : notYet ? ' soon' : ' off'}`} disabled={!ok} aria-pressed={pressed}
+                          aria-label={notYet ? `${e.name}, ${longDay(day)} : débute le ${dayMonth(e.hire_date)}` : `${e.name}, ${longDay(day)}`} onClick={() => setSel({ userId: e.id, day })}>
+                          {notYet ? <span>Débute le<small>{fmtDay(e.hire_date, { day: 'numeric', month: 'short' })}</small></span> : !ok ? <span>Hors mission</span> : list.length === 0 ? <span>Repos</span> : list.map((s: any) => (
                             s.d_on
                               ? <span key={s.id} className={`s${s.dirty ? ' dirty' : ''}`}>{s.d_label || 'Service'}<small>{s.d_start} – {s.d_end}</small></span>
                               : <span key={s.id} className="s gone">Retiré<small>{s.p_start} – {s.p_end}</small></span>
@@ -107,7 +110,7 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
       <div className="mute small">Les cases entourées en orange ne sont pas encore publiées : vos employés voient l'ancienne version jusqu'à ce que vous cliquiez sur « Publier ».</div>
 
       {sel && emp && (
-        <Editor emp={emp} day={sel.day} presets={d.presets}
+        <Editor emp={emp} day={sel.day} presets={d.presets} notYet={before(emp, sel.day)}
           shifts={d.shifts.filter((s: any) => s.user_id === sel.userId && s.day === sel.day && s.d_on)}
           reload={load} close={() => setSel(null)} />
       )}
@@ -115,7 +118,7 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
   );
 }
 
-function Editor({ emp, day, presets, shifts, reload, close }: any) {
+function Editor({ emp, day, presets, notYet, shifts, reload, close }: any) {
   const a = useAction();
   const [custom, setCustom] = useState(false);
   useEffect(() => {
@@ -141,7 +144,8 @@ function Editor({ emp, day, presets, shifts, reload, close }: any) {
           {shifts.length === 0 && <div className="mute">Repos pour l'instant.</div>}
           {shifts.map((s: any) => <ShiftRow key={s.id + s.d_start + s.d_end + s.d_label} s={s} busy={a.busy} onSave={save} onDelete={() => del(s.id)} />)}
           {custom && <ShiftRow s={{ d_label: '', d_start: '09:00', d_end: '17:00' }} busy={a.busy} onSave={save} onDelete={() => setCustom(false)} />}
-          <div className="stack" style={{ gap: 8 }}>
+          {notYet && <div className="note" style={{ color: 'var(--warn)' }}>{emp.name} débute le {dayMonth(emp.hire_date)} : retirez cet horaire. Pour un début plus tôt, changez la date d’embauche dans sa fiche (Équipe).</div>}
+          {!notYet && <div className="stack" style={{ gap: 8 }}>
             <div className="soft small">Ajouter un horaire</div>
             <div className="chips">
               {presets.map((p: any) => (
@@ -150,7 +154,7 @@ function Editor({ emp, day, presets, shifts, reload, close }: any) {
               ))}
               <button className="chip" onClick={() => setCustom(true)}>Autre horaire</button>
             </div>
-          </div>
+          </div>}
           {shifts.length > 0 && (
             <button className="btn danger" disabled={a.busy} onClick={() => a.run(async () => {
               for (const s of shifts) await api('/api/manager', { action: 'shift-delete', id: s.id });

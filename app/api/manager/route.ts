@@ -10,7 +10,7 @@ import { planById } from '@/lib/plans';
 import { covers, defaultServices, MAX_SERVICES, samePoste, scopeOfWeekday, sortPostes, type Service } from '@/lib/staffing';
 import { sendPush } from '@/lib/push';
 import {
-  addDays, contractMinutes, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
+  addDays, contractMinutes, dayMonth, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
 } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
@@ -76,6 +76,9 @@ function activeEmployees(orgId: string, start: string, end: string) {
        from users
       where org_id = $1 and role = 'employee' and active
         and not (contract = 'interim' and (mission_end < $2 or mission_start > $3))
+        -- Une recrue n'apparaît qu'à partir de la semaine où elle commence (ou si elle a déjà un horaire cette semaine-là).
+        and (hire_date is null or hire_date <= $3
+             or exists (select 1 from shifts s where s.user_id = users.id and s.day between $2 and $3 and (s.d_on or s.p_on)))
       order by poste, name`, [orgId, start, end]);
 }
 
@@ -437,7 +440,7 @@ export const GET = guard(async (req) => {
 
 async function employeeOf(c: Ctx, id: unknown) {
   const e = await one<any>(
-    `select id, name, poste, contract, mission_start, mission_end, is_lead from users
+    `select id, name, poste, contract, mission_start, mission_end, is_lead, hire_date from users
       where id::text = $1 and org_id = $2 and role = 'employee' and active`,
     [String(id || ''), c.org]);
   if (!e || !sees(c, e)) throw new UserError('Employé introuvable dans votre équipe.');
@@ -483,6 +486,8 @@ export const POST = guard(async (req) => {
       if (!isTime(b.start) || !isTime(b.end)) throw new UserError('Horaires invalides (format 07:00).');
       if (e.contract === 'interim' && (b.day < e.mission_start || b.day > e.mission_end))
         throw new UserError(`${e.name} n'est pas en mission ce jour-là.`);
+      if ((e as any).hire_date && b.day < (e as any).hire_date)
+        throw new UserError(`${e.name} débute le ${dayMonth((e as any).hire_date)} : pas d'horaire avant cette date. Pour un début plus tôt, changez la date d'embauche dans sa fiche (Équipe).`);
       const label = str(b.label, 30);
       if (b.id) {
         const r = await q(
@@ -567,6 +572,7 @@ export const POST = guard(async (req) => {
           where s.org_id = $1 and s.day between $2 and $3 and s.d_on and u.active and s.user_id = any($4::uuid[])
             and not exists (select 1 from shifts t where t.user_id = s.user_id and t.day = s.day + 7 and t.d_on)
             and not (u.contract = 'interim' and (s.day + 7 > u.mission_end or s.day + 7 < u.mission_start))
+            and not (u.hire_date is not null and s.day + 7 < u.hire_date)
          returning id`, [org, start, end, await allowedIds(c)]);
       return ok({ copied: r.length });
     }

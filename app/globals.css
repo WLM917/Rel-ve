@@ -175,3 +175,6 @@ label.field { display: flex; flex-direction: column; gap: 5px; font-size: 15px; 
 .wheel-track { height: 100%; overflow-y: scroll; scroll-snap-type: y mandatory; scrollbar-width: none; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
 .wheel-track::-webkit-scrollbar { display: none; }
 .wheel-item { height: 26px; line-height: 26px; text-align: center; font-size: 17px; scroll-snap-align: center; color: var(--mute); cursor: pointer; font-variant-numeric: tabular-nums; user-select: none; -webkit-user-select: none; }
+.cell.soon, .cell.soon:disabled { cursor: default; color: var(--gold2); opacity: 1; }
+.cell.soon:hover { border-color: transparent; }
+.cell.soon small { display: block; font-size: 12px; font-weight: 600; }
