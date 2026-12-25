@@ -338,7 +338,8 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
         const isHk = !!(hkSvc && hkSvc.id === svc.id && samePoste(p, hkPoste!));
         const need = needOf(scope, svc.id, p);
         const suggest = isHk ? room!.need : null;
-        const who = present.filter((e: any) => samePoste(e.poste || '', p)
+        // Tous ceux qui sont au planning comptent, même avant leur date d'embauche (le planning signale ce cas à part).
+        const who = people.filter((e: any) => samePoste(e.poste || '', p)
           && shifts.some((s) => s.user_id === e.id && s.day === day && covers({ start: s.d_start, end: s.d_end }, svc)));
         const gap = Math.max(0, need - who.length);
         const short = Math.max(gap, isHk ? Math.max(0, room!.need - who.length) : 0);

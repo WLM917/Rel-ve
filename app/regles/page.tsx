@@ -6,7 +6,7 @@ export const metadata = {
   description: "Repos de 11 h, pause de 20 min, durées maximales, 48 h par semaine, mineurs, travail de nuit, jours fériés, heures sup : les règles de la convention HCR et du Code du travail, en clair.",
 };
 
-const ORDER: RuleKey[] = ['repos', 'pause', 'jour', 'amplitude', 'semaine', 'moyenne', 'hebdo', 'nuit', 'mineurs', 'feries', 'heuresSup', 'complementaires'];
+const ORDER: RuleKey[] = ['repos', 'pause', 'jour', 'amplitude', 'semaine', 'moyenne', 'hebdo', 'nuit', 'mineurs', 'embauche', 'feries', 'heuresSup', 'complementaires'];
 const CHECK: Partial<Record<RuleKey, string>> = {
   repos: 'Alerte sur le planning et sur ce qui a été badgé',
   pause: 'Vérifiée avec la badgeuse (et rappel sur le planning pour les mineurs)',
@@ -20,6 +20,7 @@ const CHECK: Partial<Record<RuleKey, string>> = {
   feries: 'Signalés sur le planning, heures comptées dans l’export paie',
   heuresSup: 'Calculées chaque semaine, par taux, visibles par l’employé et la direction',
   complementaires: 'Comptées à part dans l’export paie',
+  embauche: 'Alerte sur le planning si quelqu’un y figure avant sa date d’embauche',
 };
 
 export default function Page() {

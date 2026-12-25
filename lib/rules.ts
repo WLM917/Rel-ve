@@ -1,7 +1,7 @@
 // Règles du temps de travail : alertes sur le planning et sur la badgeuse, majorations des heures sup,
 // et les explications données à la direction. Sources : convention collective HCR (IDCC 1979) et Code du travail.
 // Ce sont des aides : la direction et son comptable restent juges.
-import { addDays, shiftMinutes } from './util';
+import { addDays, dayMonth, shiftMinutes } from './util';
 
 export type Convention = 'hcr' | 'code';
 export const CONVENTIONS: Record<Convention, string> = {
@@ -10,7 +10,7 @@ export const CONVENTIONS: Record<Convention, string> = {
 };
 export const asConvention = (v: unknown): Convention => (v === 'code' ? 'code' : 'hcr');
 
-export type RuleKey = 'jour' | 'semaine' | 'moyenne' | 'amplitude' | 'repos' | 'hebdo' | 'pause' | 'nuit' | 'mineurs' | 'feries' | 'heuresSup' | 'complementaires';
+export type RuleKey = 'jour' | 'semaine' | 'moyenne' | 'amplitude' | 'repos' | 'hebdo' | 'pause' | 'nuit' | 'mineurs' | 'feries' | 'heuresSup' | 'complementaires' | 'embauche';
 
 /** Chaque règle, expliquée simplement pour un patron qui n'est pas juriste. */
 export const RULES: Record<RuleKey, { title: string; short: string; explain: string; example: string; hcr: string; code: string; source: string }> = {
@@ -122,6 +122,15 @@ export const RULES: Record<RuleKey, { title: string; short: string; explain: str
     code: 'Comptées à part dans l’export paie.',
     source: 'https://www.service-public.gouv.fr/particuliers/vosdroits/F1911',
   },
+  embauche: {
+    title: 'Travailler avant sa date d’embauche',
+    short: 'Un salarié ne peut pas commencer à travailler avant d’avoir été déclaré à l’Urssaf (la DPAE).',
+    explain: "La déclaration préalable à l'embauche se fait au plus tôt 8 jours avant, et au plus tard juste avant la prise de poste. Si quelqu'un est au planning avant sa date d'embauche, avancez la date dans sa fiche (Équipe) et faites la DPAE avant ce jour-là : sans déclaration, c'est du travail dissimulé.",
+    example: 'Nora est embauchée le lundi 28, mais vous la mettez le vendredi 25 : changez sa date d’embauche au 25 et déclarez-la avant sa première heure.',
+    hcr: 'DPAE avant la prise de poste, comme pour tout employeur.',
+    code: 'DPAE avant la prise de poste (Code du travail, article L1221-10).',
+    source: 'https://www.service-public.gouv.fr/professionnels-entreprises/vosdroits/F2307',
+  },
 };
 
 /** Durée maximale par jour selon le poste. */
@@ -140,7 +149,7 @@ export const AMPLITUDE_MAX = 13 * 60;
 const avgMax = (conv: Convention) => (conv === 'hcr' ? 46 * 60 : 44 * 60);
 
 export type Alert = { userId: string; name: string; day?: string; level: 'danger' | 'warn'; rule: RuleKey; text: string };
-type P = { id: string; name: string; poste: string; minor?: boolean };
+type P = { id: string; name: string; poste: string; minor?: boolean; hire_date?: string | null };
 type S = { user_id: string; day: string; d_start: string; d_end: string };
 
 const toMin = (t: string) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
@@ -166,6 +175,8 @@ export function checkWeek(start: string, people: P[], shifts: S[], conv: Convent
     if (!mine.length) continue;
     const minor = !!p.minor;
     const push = (rule: RuleKey, level: Alert['level'], text: string, day?: string) => out.push({ userId: p.id, name: p.name, day, level, rule, text });
+    const early = p.hire_date ? days.find((day) => day < p.hire_date! && mine.some((s) => s.day === day)) : undefined;
+    if (early) push('embauche', 'danger', `au planning avant sa date d’embauche (le ${dayMonth(p.hire_date!)}) : avancez la date dans sa fiche et faites la DPAE avant ce jour-là`, early);
     const max = dailyMax(p.poste, conv, minor);
     const byDay = days.map((day, i) => mine.filter((s) => s.day === day).map((s) => {
       const a = i * 1440 + toMin(s.d_start);
