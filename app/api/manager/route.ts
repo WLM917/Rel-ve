@@ -82,6 +82,17 @@ function activeEmployees(orgId: string, start: string, end: string) {
 async function weekView(c: Ctx, start: string) {
   const orgId = c.org;
   const end = addDays(start, 6);
+  // Un horaire « Retiré » puis remis à la main avant cette correction : on fusionne les deux pour ne garder qu'une case.
+  await q(
+    `with pairs as (
+       select distinct on (g.id) g.id as gone, n.id as fresh, n.d_start, n.d_end, n.d_label
+         from shifts g join shifts n on n.org_id = g.org_id and n.user_id = g.user_id and n.day = g.day
+        where g.org_id = $1 and g.day between $2 and $3 and not g.d_on and g.p_on and n.d_on and not n.p_on
+        order by g.id, (n.d_start = g.p_start and n.d_end = g.p_end) desc, n.d_start
+     ), uniq as (select distinct on (fresh) * from pairs order by fresh, gone),
+     up as (update shifts s set d_on = true, d_start = u.d_start, d_end = u.d_end, d_label = u.d_label, updated_at = now()
+              from uniq u where s.id = u.gone returning u.fresh)
+     delete from shifts where id in (select fresh from up)`, [orgId, start, end]);
   const [allEmployees, allShifts, allSeen, org] = await Promise.all([
     activeEmployees(orgId, start, end),
     q<Shift>(
@@ -478,8 +489,16 @@ export const POST = guard(async (req) => {
             where id::text = $4 and org_id = $5 and user_id = $6 returning id`, [b.start, b.end, label, String(b.id), org, e.id]);
         if (!r.length) throw new UserError('Horaire introuvable.');
       } else {
-        await q(`insert into shifts(org_id, user_id, day, d_start, d_end, d_label) values ($1, $2, $3, $4, $5, $6)`,
-          [org, e.id, b.day, b.start, b.end, label]);
+        // Un horaire publié puis retiré ce jour-là : on le remet au lieu d'en créer un second. Remis à l'identique, il n'y a plus rien
+        // à publier ; avec d'autres heures, c'est un simple changement (« avant : … »), sans la case « Retiré » à côté.
+        const back = await q(
+          `update shifts set d_on = true, d_start = $1, d_end = $2, d_label = $3, updated_at = now()
+            where id = (select id from shifts where org_id = $4 and user_id = $5 and day = $6 and not d_on and p_on
+                         order by (p_start = $1 and p_end = $2) desc, p_start limit 1)
+            returning id`, [b.start, b.end, label, org, e.id, b.day]);
+        if (!back.length)
+          await q(`insert into shifts(org_id, user_id, day, d_start, d_end, d_label) values ($1, $2, $3, $4, $5, $6)`,
+            [org, e.id, b.day, b.start, b.end, label]);
       }
       return ok();
     }
