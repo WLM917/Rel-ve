@@ -72,7 +72,7 @@ const isDirty = (s: Shift) =>
 
 function activeEmployees(orgId: string, start: string, end: string) {
   return q(
-    `select id, name, poste, contract, mission_start, mission_end, weekly_hours, minor
+    `select id, name, poste, contract, mission_start, mission_end, weekly_hours, minor, hire_date
        from users
       where org_id = $1 and role = 'employee' and active
         and not (contract = 'interim' and (mission_end < $2 or mission_start > $3))
@@ -241,62 +241,89 @@ async function effectifView(c: Ctx, start: string) {
   const org = await one<any>(
     `select name, kind, min_depart, min_recouche, work_minutes, housekeeping_poste, services from orgs where id = $1`, [orgId]);
   const act = activityOf(org.kind);
-  const staffing = await staffingView(c, start, org, act);
+  // Hôtel : combien de personnes aux étages, d'après les départs et les recouches tapés pour chaque jour.
+  const roomDays = act.mode !== 'rooms' ? [] : await (async () => {
+    const occ = await q<{ day: string; departs: number; recouches: number }>(
+      'select day, departs, recouches from occupancy where org_id = $1 and day between $2 and $3', [orgId, start, end]);
+    return weekDays(start).map((day) => {
+      const o = occ.find((x) => x.day === day);
+      const departs = o?.departs ?? 0, recouches = o?.recouches ?? 0;
+      const minutes = departs * org.min_depart + recouches * org.min_recouche;
+      const raw = minutes / org.work_minutes;
+      return { day, departs, recouches, minutes, raw, need: minutes ? Math.ceil(raw - 1e-9) : 0, entered: !!o };
+    });
+  })();
+  const staffing = await staffingView(c, start, org, act, roomDays);
   if (act.mode !== 'rooms' || !c.housekeeping) return { activity: act, start, label: weekLabel(start), staffing, rooms: null };
 
-  // Hôtel : en plus, le calcul des femmes de chambre à partir des départs et des recouches.
-  const occ = await q<{ day: string; departs: number; recouches: number }>(
-    'select day, departs, recouches from occupancy where org_id = $1 and day between $2 and $3', [orgId, start, end]);
-  const plannedRows = await q<{ day: string; name: string; poste: string }>(
-    `select distinct s.day, u.name, u.poste from shifts s join users u on u.id = s.user_id
-      where s.org_id = $1 and s.day between $2 and $3 and s.d_on and u.active`, [orgId, start, end]);
+  const hk = staffing.housekeeping;
+  const days = roomDays.map((d) => {
+    const v = hk?.byDay[d.day];
+    return { ...d, planned: v?.planned ?? 0, names: v?.names ?? [], gap: Math.max(0, d.need - (v?.planned ?? 0)), service: v?.service ?? null, free: v?.free ?? [] };
+  });
+  const gap = days.reduce((a, d) => a + d.gap, 0);
   const interims = await q(
     `select name, poste, mission_start, mission_end from users
       where org_id = $1 and role = 'employee' and active and contract = 'interim' and mission_end >= $2
       order by mission_start`, [orgId, start]);
-  const first = (n: string) => n.split(' ')[0];
-  const days = weekDays(start).map((day) => {
-    const o = occ.find((x) => x.day === day);
-    const departs = o?.departs ?? 0, recouches = o?.recouches ?? 0;
-    const minutes = departs * org.min_depart + recouches * org.min_recouche;
-    const raw = minutes / org.work_minutes;
-    const need = minutes ? Math.ceil(raw - 1e-9) : 0;
-    const names = plannedRows.filter((p) => p.day === day && normPoste(p.poste) === normPoste(org.housekeeping_poste)).map((p) => first(p.name));
-    return { day, departs, recouches, minutes, raw, need, planned: names.length, names, gap: Math.max(0, need - names.length) };
-  });
-  const gap = days.reduce((a, d) => a + d.gap, 0);
   return {
     activity: act, start, label: weekLabel(start), staffing,
-    rooms: { mode: 'rooms', org, days, gap, interimsNeeded: Math.ceil(gap / 5), interims, filled: occ.length > 0 },
+    rooms: { mode: 'rooms', org, days, gap, interimsNeeded: Math.ceil(gap / 5), interims, filled: roomDays.some((d) => d.entered) },
   };
 }
 
 // Par service et par poste : ce qu'il faut (fixé par la direction) et qui est prévu au planning.
-async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typeof activityOf>) {
+async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typeof activityOf>, roomDays: { day: string; need: number; minutes: number }[] = []) {
   const orgId = c.org, end = addDays(start, 6);
   const services: Service[] = Array.isArray(org.services) && org.services.length ? org.services : defaultServices(act.mode, act.unit);
   const [people, shifts, needRows] = await Promise.all([
     activeEmployees(orgId, start, end),
     q<{ user_id: string; day: string; d_start: string; d_end: string }>(
-      'select user_id, day, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on', [orgId, start, end]),
+      'select user_id, day, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on', [orgId, addDays(start, -1), addDays(end, 1)]),
     q<{ scope: string; service: string; poste: string; n: number }>(
       `select scope, service, poste, n from staff_needs where org_id = $1 and (scope like 'w%' or scope between $2 and $3)`, [orgId, start, end]),
   ]);
   const mine = (p: string) => c.all || c.postes.includes(normPoste(p));
-  const postes = sortPostes([...people.map((e: any) => e.poste || ''), ...needRows.filter((r) => r.poste !== '_').map((r) => r.poste)]).filter(mine);
+  const hkPoste: string | null = act.mode === 'rooms' && org.housekeeping_poste ? org.housekeeping_poste : null;
+  const postes = sortPostes([...people.map((e: any) => e.poste || ''), ...needRows.filter((r) => r.poste !== '_').map((r) => r.poste), ...(hkPoste && roomDays.some((d) => d.minutes) ? [hkPoste] : [])]).filter(mine);
   const needOf = (scope: string, svc: string, p: string) => needRows.find((r) => r.scope === scope && r.service === svc && samePoste(r.poste, p))?.n ?? 0;
   const grid = (scope: string) => Object.fromEntries(services.map((s) => [s.id, Object.fromEntries(postes.map((p) => [p, needOf(scope, s.id, p)]))]));
   const first = (n: string) => n.split(' ')[0];
+  const span = (a: string, b: string) => { const x = toMin(a); let y = toMin(b); if (y <= x) y += 1440; return [x, y] as const; };
+  // Libre et reposé : pas d'horaire ce jour-là, 11 h de repos avant et après le service (12 h pour un mineur), pas de nuit pour un mineur.
+  const restedFor = (e: any, day: string, svc: Service) => {
+    const [s0, s1] = span(svc.start, svc.end);
+    if (e.minor && (s1 > 22 * 60 || s0 < 6 * 60)) return false;
+    const rest = e.minor ? 12 * 60 : 11 * 60;
+    const mineShifts = shifts.filter((x) => x.user_id === e.id);
+    if (mineShifts.some((x) => x.day === day)) return false;
+    const prev = mineShifts.filter((x) => x.day === addDays(day, -1)).map((x) => span(x.d_start, x.d_end)[1] - 1440);
+    const next = mineShifts.filter((x) => x.day === addDays(day, 1)).map((x) => span(x.d_start, x.d_end)[0] + 1440);
+    return (!prev.length || s0 - Math.max(...prev) >= rest) && (!next.length || Math.min(...next) - s1 >= rest);
+  };
+  const hkByDay: Record<string, { planned: number; names: string[]; service: string; free: string[] }> = {};
   const days = weekDays(start).map((day, i) => {
     const custom = needRows.some((r) => r.scope === day);
     const scope = custom ? day : scopeOfWeekday(i);
-    const present = people.filter((e: any) => e.contract !== 'interim' || (e.mission_start <= day && e.mission_end >= day));
+    // Présents ce jour-là : un intérimaire pendant sa mission, un nouveau à partir de sa date d'embauche.
+    const present = people.filter((e: any) => (e.contract !== 'interim' || (e.mission_start <= day && e.mission_end >= day)) && (!e.hire_date || e.hire_date <= day));
+    // Hôtel : les jours où les chambres sont tapées, le besoin aux étages vient du calcul, sur le service où se font les chambres.
+    const room = roomDays.find((d) => d.day === day);
+    const hkSvc = hkPoste && room && room.minutes
+      ? (services.map((v) => ({ v, n: needOf(scope, v.id, hkPoste) })).sort((x, y) => y.n - x.n)[0].n > 0
+        ? services.map((v) => ({ v, n: needOf(scope, v.id, hkPoste) })).sort((x, y) => y.n - x.n)[0].v
+        : services.find((v) => covers({ start: '10:00', end: '11:00' }, v)) || services[0])
+      : null;
     const svcs = services.map((svc) => {
       const rows = postes.map((p) => {
-        const need = needOf(scope, svc.id, p);
+        const auto = !!(hkSvc && hkSvc.id === svc.id && samePoste(p, hkPoste!));
+        const need = auto ? room!.need : needOf(scope, svc.id, p);
         const who = present.filter((e: any) => samePoste(e.poste || '', p)
           && shifts.some((s) => s.user_id === e.id && s.day === day && covers({ start: s.d_start, end: s.d_end }, svc)));
-        return { poste: p, need, planned: who.length, names: who.map((e: any) => first(e.name)), gap: Math.max(0, need - who.length), extra: Math.max(0, who.length - need) };
+        const gap = Math.max(0, need - who.length);
+        const free = gap ? present.filter((e: any) => samePoste(e.poste || '', p) && restedFor(e, day, svc)).map((e: any) => first(e.name)) : [];
+        if (auto) hkByDay[day] = { planned: who.length, names: who.map((e: any) => first(e.name)), service: svc.label, free };
+        return { poste: p, need, planned: who.length, names: who.map((e: any) => first(e.name)), gap, extra: Math.max(0, who.length - need), auto, free };
       }).filter((r) => r.need > 0 || r.planned > 0);
       const need = rows.reduce((a, r) => a + r.need, 0), planned = rows.reduce((a, r) => a + Math.min(r.planned, r.need), 0);
       return { ...svc, rows, need, planned, gap: rows.reduce((a, r) => a + r.gap, 0), staff: rows.reduce((a, r) => a + r.planned, 0) };
@@ -306,8 +333,9 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
   return {
     services, servicesCustom: Array.isArray(org.services) && org.services.length > 0, postes,
     week: Object.fromEntries(Array.from({ length: 7 }, (_, i) => [scopeOfWeekday(i), grid(scopeOfWeekday(i))])),
-    days, gap: days.reduce((a, d) => a + d.gap, 0), hasNeeds: needRows.some((r) => postes.some((p) => samePoste(p, r.poste))),
+    days, gap: days.reduce((a, d) => a + d.gap, 0), hasNeeds: needRows.some((r) => postes.some((p) => samePoste(p, r.poste))) || Object.keys(hkByDay).length > 0,
     canEditServices: c.owner, allPostes: c.all,
+    housekeeping: hkPoste ? { poste: hkPoste, byDay: hkByDay } : null,
   };
 }
 

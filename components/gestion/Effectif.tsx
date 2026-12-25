@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { dayMonth, fmtMin, longDay, shortDay, weekLabel } from '@/lib/util';
-import { countLabel, WEEKDAYS } from '@/lib/staffing';
+import { WEEKDAYS } from '@/lib/staffing';
 import { api, CopyButton, useAction, WeekNav } from '../ui';
 
 const dec = (x: number) => (Math.round(x * 10) / 10).toString().replace('.', ',');
@@ -62,7 +62,7 @@ function Rooms({ d, start, goTeam, load }: any) {
               ))}
             </tbody>
           </table>
-          <div className="mute small" style={{ padding: '8px 4px' }}>Les « prévus » sont les personnes au poste « {poste} » qui ont un horaire ce jour-là dans le planning.</div>
+          <div className="mute small" style={{ padding: '8px 4px' }}>Ce besoin est repris dans le tableau des services, au service où se font les chambres.</div>
         </div>
 
         <div className="stack" style={{ flex: '1 1 300px' }}>
@@ -74,7 +74,8 @@ function Rooms({ d, start, goTeam, load }: any) {
             <div className="card" style={{ background: 'var(--dark)', color: 'var(--gold2)', padding: '10px 14px', fontWeight: 600 }}>
               {day.need ? `Il faut ${day.need} ${day.need > 1 ? 'personnes' : 'personne'}, ${day.planned} ${day.planned > 1 ? 'sont prévues' : 'est prévue'}${day.gap ? ` : il en manque ${day.gap}.` : '.'}` : 'Aucune chambre à faire ce jour-là.'}
             </div>
-            {day.names.length > 0 && <div className="small">Prévues : {day.names.join(', ')}</div>}
+            {day.names.length > 0 && <div className="small">Prévues{day.service ? ` au service ${day.service.toLowerCase()}` : ''} : {day.names.join(', ')}</div>}
+            {day.gap > 0 && <div className="small">{day.free.length ? `Libre et reposé ce jour-là : ${day.free.join(', ')}.` : 'Personne de libre aux étages ce jour-là : prévoir un extra ou un intérimaire.'}</div>}
           </div>
           <Reglages org={o} reload={load} />
         </div>
@@ -129,7 +130,7 @@ function Reglages({ org, reload }: any) {
 }
 
 const svcHours = (x: any) => `${x.start.replace(':', ' h ')} – ${x.end.replace(':', ' h ')}`.replace(/ h 00/g, ' h');
-const missing = (rows: any[]) => rows.filter((r) => r.gap > 0).map((r) => countLabel(r.gap, r.poste)).join(', ');
+const missing = (rows: any[]) => rows.filter((r) => r.gap > 0).map((r) => `${r.poste} (${r.gap})`).join(', ');
 
 /** Combien il faut de personnes par poste à chaque service, et qui est prévu au planning. */
 function Staffing({ s, start, setStart, reload }: any) {
@@ -165,14 +166,14 @@ function Staffing({ s, start, setStart, reload }: any) {
                   {x.services.map((v: any) => (
                     <td key={v.id} className="num">
                       <b style={{ color: v.gap ? 'var(--warn)' : v.need ? 'var(--ok)' : 'var(--mute)' }}>{v.gap ? `− ${v.gap}` : v.need ? 'OK' : '—'}</b>
-                      <div className="mute small">{v.need ? `${v.planned} / ${v.need}${v.staff > v.planned ? ` · +${v.staff - v.planned}` : ''}` : v.staff ? `${v.staff} prévus` : 'aucun besoin'}</div>
+                      <div className="mute small">{v.need ? `${v.planned} sur ${v.need}` : 'aucun besoin'}</div>
                     </td>
                   ))}
                 </tr>
               ))}
             </tbody>
           </table>
-          <div className="mute small" style={{ padding: '8px 4px' }}>« 4 / 5 » = 4 places remplies sur 5 demandées. Touchez un jour pour voir qui manque.</div>
+          <div className="mute small" style={{ padding: '8px 4px' }}>« 2 sur 3 » = 2 personnes prévues au bon poste sur les 3 demandées. Touchez un jour pour voir qui manque.</div>
         </div>
 
         <div className="card goldcard stack" style={{ flex: '1 1 340px', gap: 12 }}>
@@ -183,14 +184,20 @@ function Staffing({ s, start, setStart, reload }: any) {
           {day.services.map((v: any) => (
             <div key={v.id} className="stack" style={{ gap: 4 }}>
               <div className="row between"><b>{v.label} · {svcHours(v)}</b><b style={{ color: v.gap ? '#9a3412' : '#166534' }}>{v.gap ? `il manque ${v.gap}` : v.need ? 'complet' : ''}</b></div>
-              {v.rows.length === 0 && <div className="small">Aucun besoin indiqué, personne de prévu.</div>}
-              {v.rows.map((r: any) => (
-                <div key={r.poste} className="row between small" style={{ borderTop: '1px solid #c9a75a66', paddingTop: 4, flexWrap: 'nowrap', gap: 8 }}>
-                  <span style={{ minWidth: 0 }}><b>{r.poste}</b> {r.names.length ? <span>· {r.names.join(', ')}</span> : null}</span>
-                  <b style={{ whiteSpace: 'nowrap', color: r.gap ? '#9a3412' : undefined }}>{r.planned} / {r.need}{r.gap ? ` (−${r.gap})` : r.extra ? ` (+${r.extra})` : ''}</b>
+              {v.rows.filter((r: any) => r.need > 0).length === 0 && <div className="small">Aucun besoin indiqué pour ce service.</div>}
+              {v.rows.filter((r: any) => r.need > 0).map((r: any) => (
+                <div key={r.poste} className="small" style={{ borderTop: '1px solid #c9a75a66', paddingTop: 4 }}>
+                  <div className="row between" style={{ flexWrap: 'nowrap', gap: 8 }}>
+                    <b>{r.poste}</b>
+                    <b style={{ whiteSpace: 'nowrap', color: r.gap ? '#9a3412' : undefined }}>{r.planned} sur {r.need}</b>
+                  </div>
+                  <div>{r.names.length ? r.names.join(', ') : 'Personne de prévu'}{r.gap ? <b style={{ color: '#9a3412' }}> · il en manque {r.gap}</b> : null}{r.auto ? <span style={{ opacity: 0.7 }}> · calculé d’après les chambres</span> : null}</div>
+                  {r.gap > 0 && <div style={{ color: '#7c2d12' }}>{r.free.length ? `Libre et reposé ce jour-là : ${r.free.join(', ')}.` : 'Personne de libre à ce poste : prévoir un extra ou un intérimaire.'}</div>}
                 </div>
               ))}
-              {v.gap > 0 && <div className="small" style={{ fontWeight: 600 }}>À trouver : {missing(v.rows)}.</div>}
+              {v.rows.some((r: any) => r.need === 0 && r.planned > 0) && (
+                <div className="small" style={{ opacity: 0.75 }}>En plus, sans besoin indiqué : {v.rows.filter((r: any) => r.need === 0 && r.planned > 0).map((r: any) => `${r.names.join(', ')} (${r.poste.toLowerCase()})`).join(' · ')}.</div>
+              )}
             </div>
           ))}
           <div className="row">
@@ -225,7 +232,7 @@ function WeekNeeds({ s, reload, start }: any) {
   return (
     <div className="card stack">
       <h3>Vos besoins, service par service (semaine type)</h3>
-      <div className="soft small">Combien il vous faut de personnes de chaque poste, à chaque service. Ces chiffres valent pour toutes les semaines.{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
+      <div className="soft small">Combien il vous faut de personnes de chaque poste, à chaque service. Ces chiffres valent pour toutes les semaines.{s.housekeeping ? ` Pour « ${s.housekeeping.poste} », les jours où vous tapez départs et recouches, le chiffre est calculé tout seul.` : ''}{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
       <div className="chips">
         {WEEKDAYS.map((w, i) => <button key={w} type="button" className="chip" aria-pressed={wd === i} onClick={() => { setWd(i); setSaved(''); }}>{w}</button>)}
       </div>

@@ -25,41 +25,46 @@ const shiftsOf = (cfg: Cfg, ch: string): Shift[] => { const x = cfg.shifts[ch]; 
 type Say = (conv: string, who: string, body: string, ago: string) => Promise<any>;
 type Ctx = { c: any; org: string; manager: string; ids: Record<string, string>; group: (name: string, members: string[]) => Promise<string>; conv: (name: string) => Promise<string>; read: (conv: string, who: string, ago: string) => Promise<any> };
 
+// Hôtel inventé de 9 personnes : réception jour et nuit, étages le matin, un chef au restaurant.
+// Les chambres tapées chaque jour donnent le besoin aux étages ; vendredi, il manque une femme de chambre.
 const HOTEL: Cfg = {
   org: 'Hôtel Sérénade', kind: 'Hôtel',
   team: [
-    ['Inès Morel', 'Réception', 'salarie', 'MMRSSRS', '2580'],
+    ['Inès Morel', 'Réception', 'salarie', 'MMMRRMM', '2580'],
+    ['Chloé Martin', 'Réception', 'salarie', 'SRRMMSS', '4826'],
+    ['Mehdi Saïdi', 'Réception', 'salarie', 'MSSSNRR', '9137'],
     ['Hugo Perrin', 'Réception', 'salarie', 'NNNRRNN', '3141'],
-    ['Chloé Martin', 'Réception', 'salarie', 'RRMMRRM', '4826'],
     ['Awa Diallo', 'Étages', 'salarie', 'MMRMMMR', '5719'],
     ['Léa Fontaine', 'Étages', 'salarie', 'RMMMRMM', '6093'],
     ['Fatou Camara', 'Étages', 'interim', 'MRMRMMM', '7350'],
+    ['Nora Petit', 'Étages', 'salarie', 'RRRRRRR', '2204'],
     ['Thomas Girard', 'Chef de cuisine', 'salarie', 'SSRJSSR', '8462'],
   ],
   shifts: { M: ['Matin', '07:00', '14:30'], S: ['Soir', '14:30', '22:00'], N: ['Nuit', '22:00', '05:30'], J: ['Journée', '10:00', '18:00'] },
-  lastWeek: { 'Inès Morel': 'MMMSSRS', 'Awa Diallo': 'RMRMMMR' },
-  newcomer: { name: 'Léa Fontaine', inDays: 3 },
+  lastWeek: {},
+  newcomer: { name: 'Nora Petit', inDays: 'next-monday' },
   needs: () => ({ matin: { 'Réception': 1, 'Étages': 2 }, soir: { 'Réception': 1 }, nuit: { 'Réception': 1 } }),
-  seen: ['Hugo Perrin', 'Chloé Martin', 'Awa Diallo', 'Thomas Girard'],
+  seen: ['Hugo Perrin', 'Chloé Martin', 'Mehdi Saïdi', 'Awa Diallo', 'Thomas Girard'],
   leads: { 'Awa Diallo': ['Étages'] },
-  cost: { 'Inès Morel': 17.5, 'Hugo Perrin': 18.4, 'Chloé Martin': 16.8, 'Awa Diallo': 21, 'Léa Fontaine': 16.2, 'Fatou Camara': 24, 'Thomas Girard': 28.5 },
-  partTime: { 'Chloé Martin': 21 },
+  cost: { 'Inès Morel': 17.5, 'Chloé Martin': 16.8, 'Mehdi Saïdi': 17.9, 'Hugo Perrin': 18.4, 'Awa Diallo': 21, 'Léa Fontaine': 16.2, 'Fatou Camara': 24, 'Nora Petit': 16.2, 'Thomas Girard': 28.5 },
+  partTime: {},
   ca: [1650, 1480, 1720, 1560, 2350, 2900, 2100], ratio: 30,
   occupancy: async (c, org, mon) => {
-    const OCC = [[22, 40], [18, 44], [24, 38], [20, 42], [30, 40], [38, 34], [36, 20]];
+    const OCC = [[8, 14], [6, 16], [9, 12], [7, 15], [18, 16], [22, 20], [13, 8]];
     for (let i = 0; i < 7; i++)
       await c.query('insert into occupancy(org_id, day, departs, recouches) values ($1, $2, $3, $4)', [org, addDays(mon, i), OCC[i][0], OCC[i][1]]);
   },
-  unpublished: { who: 'Inès Morel', day: 3, to: ['Matin', '07:00', '14:30'] },
+  // Brouillon : Hugo ajouté jeudi soir à la réception de nuit (personne n'y était), mais il n'aurait plus qu'un jour de repos.
+  unpublished: { who: 'Hugo Perrin', day: 3, to: ['Nuit', '22:00', '05:30'] },
   messages: async (say, { manager, ids, group, conv }) => {
     const annonces = await conv('Annonces'), equipe = await conv("Toute l'équipe");
     const etages = await group('Étages', [manager, ids['Awa Diallo'], ids['Léa Fontaine'], ids['Fatou Camara']]);
     await say(annonces, manager, "Bonjour à tous ! Réunion d'équipe jeudi à 15 h en salle du petit-déjeuner. 20 minutes maximum, merci d'être là.", '3 hours');
-    await say(equipe, ids['Inès Morel'], "Quelqu'un peut me remplacer samedi soir ? J'ai un empêchement.", '2 hours');
-    await say(equipe, ids['Thomas Girard'], 'Moi je peux, je suis déjà là jusqu’à 22 h.', '1 hour 50 minutes');
-    await say(equipe, ids['Inès Morel'], 'Merci Thomas, je préviens Karim !', '1 hour 45 minutes');
-    await say(etages, ids['Awa Diallo'], 'Les chambres 204 et 207 partent tard, on les fait en dernier.', '40 minutes');
-    await say(etages, ids['Fatou Camara'], 'D’accord, je commence par le 3e étage.', '35 minutes');
+    await say(equipe, ids['Inès Morel'], "Quelqu'un peut me remplacer samedi matin ? J'ai un empêchement.", '2 hours');
+    await say(equipe, ids['Mehdi Saïdi'], 'Moi je peux, je suis en repos samedi.', '1 hour 50 minutes');
+    await say(equipe, ids['Inès Morel'], 'Merci Mehdi, je préviens Karim !', '1 hour 45 minutes');
+    await say(etages, ids['Awa Diallo'], 'Vendredi on a 18 départs, il nous faudra quelqu’un en plus. Léa, tu pourrais venir ?', '40 minutes');
+    await say(etages, ids['Léa Fontaine'], 'Oui, je peux venir vendredi matin.', '35 minutes');
   },
 };
 
