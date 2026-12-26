@@ -4,6 +4,7 @@ import { counters, PERSON_COLS, type Person } from '@/lib/counter';
 import { sessionsFor } from '@/lib/hours';
 import { asConvention, checkReal, checkWeek, CONVENTIONS, holidayOf, splitWeek } from '@/lib/rules';
 import { activityOf, cleanRules, splitPostes, stepFor, type CoverRule } from '@/lib/activity';
+import { labelFor, nameKey, parseShifts } from '@/lib/importPlanning';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
 import { cleanPlace, placeFromText } from '@/lib/address';
 import { planById } from '@/lib/plans';
@@ -109,6 +110,8 @@ async function weekView(c: Ctx, start: string) {
         group by n.user_id, u.name, u.poste order by u.name`, [orgId, start]),
     one<{ presets: Preset[]; convention: string }>('select presets, convention from orgs where id = $1', [orgId]),
   ]);
+  const absRows = await q<{ user_id: string; day: string; code: string }>(
+    'select user_id, day, code from absences where org_id = $1 and day between $2 and $3', [orgId, start, end]);
   const employees = allEmployees.filter((e: any) => sees(c, e));
   const mine = new Set(employees.map((e: any) => e.id));
   const shifts = allShifts.filter((s) => mine.has(s.user_id));
@@ -123,6 +126,8 @@ async function weekView(c: Ctx, start: string) {
     convention: asConvention(org?.convention),
     alerts: checkWeek(start, employees as any, shifts.filter((s) => s.d_on && s.d_start && s.d_end) as any, asConvention(org?.convention), await history(orgId, start)),
     holidays: weekDays(start).map((day) => holidayOf(day)),
+    absences: absRows.filter((r) => mine.has(r.user_id)),
+    canImport: c.all,
   };
 }
 
@@ -308,6 +313,8 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
     q<{ scope: string; service: string; poste: string; n: number }>(
       `select scope, service, poste, n from staff_needs where org_id = $1 and (scope like 'w%' or scope between $2 and $3)`, [orgId, start, end]),
   ]);
+  const absent = new Set((await q<{ user_id: string; day: string }>(
+    'select user_id, day from absences where org_id = $1 and day between $2 and $3', [orgId, start, end])).map((r) => `${r.user_id}|${r.day}`));
   const mine = (p: string) => c.all || c.postes.includes(normPoste(p));
   const hkPoste: string | null = act.mode === 'rooms' && org.housekeeping_poste ? org.housekeeping_poste : null;
   const ruleOf = (p: string) => coverInfo?.rules.find((r) => samePoste(r.poste, p));
@@ -341,7 +348,8 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
     const custom = needRows.some((r) => r.scope === day);
     const scope = custom ? day : scopeOfWeekday(i);
     // Présents ce jour-là : un intérimaire pendant sa mission, un nouveau à partir de sa date d'embauche.
-    const present = people.filter((e: any) => (e.contract !== 'interim' || (e.mission_start <= day && e.mission_end >= day)) && (!e.hire_date || e.hire_date <= day));
+    // Absent ce jour-là (congé, maladie…) : jamais proposé comme « libre ».
+    const present = people.filter((e: any) => (e.contract !== 'interim' || (e.mission_start <= day && e.mission_end >= day)) && (!e.hire_date || e.hire_date <= day) && !absent.has(`${e.id}|${day}`));
     // Hôtel : les jours où les chambres sont tapées, le besoin aux étages vient du calcul, sur le service où se font les chambres.
     const room = roomDays.find((d) => d.day === day);
     const hkSvc = hkPoste && room && room.minutes
@@ -505,6 +513,7 @@ export const POST = guard(async (req) => {
       if ((e as any).hire_date && b.day < (e as any).hire_date)
         throw new UserError(`${e.name} débute le ${dayMonth((e as any).hire_date)} : pas d'horaire avant cette date. Pour un début plus tôt, changez la date d'embauche dans sa fiche (Équipe).`);
       const label = str(b.label, 30);
+      await q('delete from absences where user_id = $1 and day = $2', [e.id, b.day]);
       if (b.id) {
         const r = await q(
           `update shifts set d_on = true, d_start = $1, d_end = $2, d_label = $3, updated_at = now()
@@ -869,6 +878,109 @@ export const POST = guard(async (req) => {
       if (legal.siret && !/^\d{14}$/.test(legal.siret)) throw new UserError('Le SIRET doit contenir 14 chiffres.');
       await q('update orgs set legal = $1 where id = $2', [legal, org]);
       return ok();
+    }
+
+    case 'absence-set': {
+      // Un code d'absence sur un jour (vide = on l'enlève). Les horaires de ce jour-là sont retirés.
+      const e = await employeeOf(c, b.userId);
+      notOtherLead(c, e);
+      if (!isDate(b.day)) throw new UserError('Jour invalide.');
+      const code = str(b.code, 12).toUpperCase();
+      if (!code) { await q('delete from absences where user_id = $1 and day = $2', [e.id, b.day]); return ok(); }
+      if (!/^[\p{L}]{1,12}$/u.test(code)) throw new UserError('Un code en lettres, 12 au plus (ex. CP).');
+      await tx(async (k) => {
+        await k.query('delete from shifts where user_id = $1 and day = $2 and not p_on', [e.id, b.day]);
+        await k.query('update shifts set d_on = false, updated_at = now() where user_id = $1 and day = $2 and p_on', [e.id, b.day]);
+        await k.query(`insert into absences(org_id, user_id, day, code) values ($1, $2, $3, $4)
+                       on conflict (user_id, day) do update set code = excluded.code`, [org, e.id, b.day, code]);
+      });
+      return ok();
+    }
+
+    case 'import-planning': {
+      // Un planning venu d'Excel ou d'un CSV : les personnes manquantes sont créées, leurs jours du fichier sont remplacés.
+      if (!c.all) throw new UserError('Seule la direction importe un planning.');
+      const people = Array.isArray(b.people) ? b.people : [];
+      const dates: string[] = (Array.isArray(b.dates) ? b.dates : []).filter(isDate);
+      if (!people.length || !dates.length) throw new UserError('Rien à importer.');
+      if (people.length > 400) throw new UserError('400 personnes au plus par import.');
+      const span = (Date.parse(dates[dates.length - 1]) - Date.parse(dates[0])) / 864e5;
+      if (span < 0 || span > 92) throw new UserError('Trois mois au plus par import.');
+      const inRange = new Set(dates);
+      const o = await one<{ presets: Preset[]; housekeeping_poste: string | null }>('select presets, housekeeping_poste from orgs where id = $1', [org]);
+      const defPoste = str(b.poste, 40);
+      const publish = b.publish !== false;
+      const existing = await q<{ id: string; name: string; poste: string }>(`select id, name, poste from users where org_id = $1 and role = 'employee' and active`, [org]);
+      const byKey = new Map(existing.map((u) => [nameKey(u.name), u]));
+      const rows: { name: string; poste: string; cells: Record<string, { shifts: [string, string][]; code?: string }> }[] = [];
+      let shiftCount = 0;
+      for (const p of people) {
+        const name = str(p?.name, 80);
+        if (!name) continue;
+        const cells: Record<string, { shifts: [string, string][]; code?: string }> = {};
+        for (const [day, cell] of Object.entries(p?.cells && typeof p.cells === 'object' ? p.cells : {})) {
+          if (!inRange.has(day)) throw new UserError(`Jour en dehors de l'import pour ${name}.`);
+          const shifts: [string, string][] = [];
+          for (const sh of Array.isArray((cell as any)?.shifts) ? (cell as any).shifts.slice(0, 4) : []) {
+            const ok2 = parseShifts(`${sh?.[0]}-${sh?.[1]}`);
+            if (!ok2) throw new UserError(`Horaire invalide pour ${name} le ${dayMonth(day)}.`);
+            shifts.push(ok2[0]);
+          }
+          const code = str((cell as any)?.code, 12).toUpperCase();
+          if (code && !/^[\p{L}]{1,12}$/u.test(code)) throw new UserError(`Code d'absence invalide pour ${name}.`);
+          shiftCount += shifts.length;
+          cells[day] = code && !shifts.length ? { shifts, code } : { shifts };
+        }
+        rows.push({ name, poste: str(p?.poste, 40) || defPoste, cells });
+      }
+      if (shiftCount > 20000) throw new UserError('20 000 horaires au plus par import.');
+      const res = await tx(async (k) => {
+        let created = 0, matched = 0, shiftsIn = 0, absIn = 0;
+        const pins = new Set((await k.query('select badge_pin from users where org_id = $1 and badge_pin is not null', [org])).rows.map((r: any) => r.badge_pin));
+        const pin = () => { for (;;) { const v = String(Math.floor(1000 + Math.random() * 9000)); if (!pins.has(v)) { pins.add(v); return v; } } };
+        const ids: string[] = [], sUser: string[] = [], sDay: string[] = [], sStart: string[] = [], sEnd: string[] = [], sLabel: string[] = [];
+        const aUser: string[] = [], aDay: string[] = [], aCode: string[] = [];
+        for (const r of rows) {
+          let u = byKey.get(nameKey(r.name));
+          if (u) matched++;
+          else {
+            const ins = await k.query(
+              `insert into users(org_id, role, name, poste, contract, weekly_hours, invite_token, badge_pin)
+               values ($1, 'employee', $2, $3, 'salarie', 35, $4, $5) returning id, name, poste`, [org, r.name, r.poste, newToken(), pin()]);
+            u = ins.rows[0]; byKey.set(nameKey(r.name), u!); created++;
+          }
+          ids.push(u!.id);
+          for (const [day, cell] of Object.entries(r.cells)) {
+            for (const [st, en] of cell.shifts) { sUser.push(u!.id); sDay.push(day); sStart.push(st); sEnd.push(en); sLabel.push(labelFor(st, o?.presets || [], en)); }
+            if (cell.code) { aUser.push(u!.id); aDay.push(day); aCode.push(cell.code); }
+          }
+        }
+        // Les jours du fichier remplacent ce qui existait pour ces personnes.
+        if (publish) {
+          await k.query('delete from shifts where org_id = $1 and user_id = any($2::uuid[]) and day = any($3::date[])', [org, ids, dates]);
+        } else {
+          await k.query('delete from shifts where org_id = $1 and user_id = any($2::uuid[]) and day = any($3::date[]) and not p_on', [org, ids, dates]);
+          await k.query('update shifts set d_on = false, updated_at = now() where org_id = $1 and user_id = any($2::uuid[]) and day = any($3::date[]) and p_on', [org, ids, dates]);
+        }
+        await k.query('delete from absences where org_id = $1 and user_id = any($2::uuid[]) and day = any($3::date[])', [org, ids, dates]);
+        if (sUser.length) {
+          await k.query(
+            publish
+              ? `insert into shifts(org_id, user_id, day, d_on, d_start, d_end, d_label, p_on, p_start, p_end, p_label)
+                 select $1, u, d, true, s, e, l, true, s, e, l from unnest($2::uuid[], $3::date[], $4::text[], $5::text[], $6::text[]) as t(u, d, s, e, l)`
+              : `insert into shifts(org_id, user_id, day, d_on, d_start, d_end, d_label)
+                 select $1, u, d, true, s, e, l from unnest($2::uuid[], $3::date[], $4::text[], $5::text[], $6::text[]) as t(u, d, s, e, l)`,
+            [org, sUser, sDay, sStart, sEnd, sLabel]);
+          shiftsIn = sUser.length;
+        }
+        if (aUser.length) {
+          await k.query(`insert into absences(org_id, user_id, day, code) select $1, u, d, c from unnest($2::uuid[], $3::date[], $4::text[]) as t(u, d, c)
+                         on conflict (user_id, day) do update set code = excluded.code`, [org, aUser, aDay, aCode]);
+          absIn = aUser.length;
+        }
+        return { created, matched, shifts: shiftsIn, absences: absIn };
+      });
+      return ok({ ...res, first: dates[0], published: publish });
     }
 
     case 'covers-save': {

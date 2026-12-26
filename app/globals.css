@@ -178,3 +178,4 @@ label.field { display: flex; flex-direction: column; gap: 5px; font-size: 15px; 
 .cell.soon, .cell.soon:disabled { cursor: default; color: var(--gold2); opacity: 1; }
 .cell.soon:hover { border-color: transparent; }
 .cell.soon small { display: block; font-size: 12px; font-weight: 600; }
+.cell .abs { display: inline-block; border-radius: 9px; padding: 3px 8px; font-size: 13px; font-weight: 700; color: #a9cdf5; box-shadow: 0 0 0 1px #a9cdf566; }

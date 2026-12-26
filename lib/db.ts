@@ -115,6 +115,15 @@ create table if not exists service_covers (
   primary key (org_id, day, service)
 );
 alter table orgs add column if not exists cover_rules jsonb;
+-- Un code d'absence sur un jour (CP, maladie…), repris d'un planning importé ou mis à la main.
+create table if not exists absences (
+  org_id uuid not null references orgs(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  day date not null,
+  code text not null,
+  primary key (user_id, day)
+);
+create index if not exists absences_org_day on absences(org_id, day);
 create table if not exists push_subs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references users(id) on delete cascade,

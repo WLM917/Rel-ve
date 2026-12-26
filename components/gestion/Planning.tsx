@@ -1,6 +1,7 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
-import { dayMonth, fmtDay, longDay, shortDay, today } from '@/lib/util';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { dayMonth, fmtDay, longDay, mondayOf, shortDay, today } from '@/lib/util';
+import { nameKey, parsePlanning, parseTable } from '@/lib/importPlanning';
 import { RULES } from '@/lib/rules';
 import { api, useAction, WeekNav } from '../ui';
 
@@ -10,9 +11,12 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
   const [d, setD] = useState<any>(null);
   const [sel, setSel] = useState<Sel>(null);
   const [msg, setMsg] = useState('');
+  const [importing, setImporting] = useState(false);
   const a = useAction();
   const load = useCallback(async () => { setD(await api(`/api/manager?view=week&start=${start}`)); }, [start]);
-  useEffect(() => { setMsg(''); load().catch((e) => a.setErr(e.message)); }, [load]);
+  // Un message à garder quand on change de semaine (après un import, on va à la première semaine importée).
+  const keep = useRef('');
+  useEffect(() => { setMsg(keep.current); keep.current = ''; load().catch((e) => a.setErr(e.message)); }, [load]);
 
   if (!d) return <p className="mute">{a.err || 'Chargement…'}</p>;
   const t = today();
@@ -42,6 +46,7 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
             const r = await api('/api/manager', { action: 'copy-week', start });
             setMsg(r.copied ? `${r.copied} horaires copiés sur la semaine suivante (à publier là-bas).` : 'Rien à copier : la semaine suivante est déjà remplie.');
           })}>Copier sur la semaine suivante</button>
+          {d.canImport && <button className="btn" onClick={() => setImporting(true)}>Importer un planning</button>}
         </div>
         {d.seen.total > 0 && (
           <div className="row" style={{ gap: 12 }}>
@@ -64,7 +69,8 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
         <div className="card stack">
           <h2>Ajoutez votre équipe</h2>
           <div className="soft">Commencez par ajouter vos employés et vos intérimaires. Ensuite, vous remplirez leurs horaires ici.</div>
-          <div><button className="btn gold" onClick={goTeam}>Ajouter mon équipe</button></div>
+          <div className="row"><button className="btn gold" onClick={goTeam}>Ajouter mon équipe</button>
+            {d.canImport && <button className="btn" onClick={() => setImporting(true)}>Importer mon planning (Excel)</button>}</div>
         </div>
       ) : (
         <div className="scroll card" style={{ padding: 0 }}>
@@ -85,6 +91,7 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
                   <th scope="row" className="who">{e.name}<small>{e.poste || '—'}{e.contract === 'interim' ? ' · intérim' : ''}{e.minor ? ' · moins de 18 ans' : ''}</small></th>
                   {d.days.map((day: string) => {
                     const list = d.shifts.filter((s: any) => s.user_id === e.id && s.day === day);
+                    const abs = (d.absences || []).find((x: any) => x.user_id === e.id && x.day === day);
                     const notYet = before(e, day) && list.length === 0;
                     const ok = inMission(e, day) && !notYet;
                     const pressed = !!sel && sel.userId === e.id && sel.day === day;
@@ -92,7 +99,7 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
                       <td key={day}>
                         <button type="button" className={`cell${ok ? '' : notYet ? ' soon' : ' off'}`} disabled={!ok} aria-pressed={pressed}
                           aria-label={notYet ? `${e.name}, ${longDay(day)} : débute le ${dayMonth(e.hire_date)}` : `${e.name}, ${longDay(day)}`} onClick={() => setSel({ userId: e.id, day })}>
-                          {notYet ? <span>Débute le<small>{fmtDay(e.hire_date, { day: 'numeric', month: 'short' })}</small></span> : !ok ? <span>Hors mission</span> : list.length === 0 ? <span>Repos</span> : list.map((s: any) => (
+                          {notYet ? <span>Débute le<small>{fmtDay(e.hire_date, { day: 'numeric', month: 'short' })}</small></span> : !ok ? <span>Hors mission</span> : list.length === 0 ? (abs ? <span className="abs" title="Absence">{abs.code}</span> : <span>Repos</span>) : list.map((s: any) => (
                             s.d_on
                               ? <span key={s.id} className={`s${s.dirty ? ' dirty' : ''}`}>{s.d_label || 'Service'}<small>{s.d_start} – {s.d_end}</small></span>
                               : <span key={s.id} className="s gone">Retiré<small>{s.p_start} – {s.p_end}</small></span>
@@ -109,8 +116,17 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
       )}
       <div className="mute small">Les cases entourées en orange ne sont pas encore publiées : vos employés voient l'ancienne version jusqu'à ce que vous cliquiez sur « Publier ».</div>
 
+      {importing && (
+        <ImportPanel close={() => setImporting(false)} done={(r: any) => {
+          setImporting(false);
+          keep.current = `Planning importé : ${r.created} ${r.created > 1 ? 'personnes ajoutées' : 'personne ajoutée'} à l’équipe, ${r.matched} déjà là, ${r.shifts} horaires${r.absences ? ` et ${r.absences} absences` : ''}${r.published ? ', publiés' : ' à publier semaine par semaine'}.`;
+          if (mondayOf(r.first) !== start) setStart(mondayOf(r.first)); else { setMsg(keep.current); keep.current = ''; load(); }
+        }} />
+      )}
+
       {sel && emp && (
         <Editor emp={emp} day={sel.day} presets={d.presets} notYet={before(emp, sel.day)}
+          absence={(d.absences || []).find((x: any) => x.user_id === sel.userId && x.day === sel.day)?.code || ''}
           shifts={d.shifts.filter((s: any) => s.user_id === sel.userId && s.day === sel.day && s.d_on)}
           reload={load} close={() => setSel(null)} />
       )}
@@ -118,7 +134,7 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
   );
 }
 
-function Editor({ emp, day, presets, notYet, shifts, reload, close }: any) {
+function Editor({ emp, day, presets, notYet, absence, shifts, reload, close }: any) {
   const a = useAction();
   const [custom, setCustom] = useState(false);
   useEffect(() => {
@@ -132,6 +148,8 @@ function Editor({ emp, day, presets, notYet, shifts, reload, close }: any) {
     await reload();
   });
   const del = (id: string) => a.run(async () => { await api('/api/manager', { action: 'shift-delete', id }); await reload(); });
+  const [otherCode, setOtherCode] = useState('');
+  const setAbs = (code: string) => a.run(async () => { await api('/api/manager', { action: 'absence-set', userId: emp.id, day, code }); setOtherCode(''); await reload(); });
   return (
     <>
       <button className="shade" aria-label="Fermer" onClick={close} />
@@ -141,7 +159,13 @@ function Editor({ emp, day, presets, notYet, shifts, reload, close }: any) {
             <div><h2>{emp.name}</h2><div className="soft">{longDay(day)}</div></div>
             <button className="btn small" onClick={close}>Fermer</button>
           </div>
-          {shifts.length === 0 && <div className="mute">Repos pour l'instant.</div>}
+          {shifts.length === 0 && !absence && <div className="mute">Repos pour l'instant.</div>}
+          {absence && (
+            <div className="card line row between" style={{ padding: 12 }}>
+              <span>Absence : <b>{absence}</b>{ABS_LABEL[absence] ? ` (${ABS_LABEL[absence]})` : ''}</span>
+              <button className="btn small" disabled={a.busy} onClick={() => setAbs('')}>Enlever l’absence</button>
+            </div>
+          )}
           {shifts.map((s: any) => <ShiftRow key={s.id + s.d_start + s.d_end + s.d_label} s={s} busy={a.busy} onSave={save} onDelete={() => del(s.id)} />)}
           {custom && <ShiftRow s={{ d_label: '', d_start: '09:00', d_end: '17:00' }} busy={a.busy} onSave={save} onDelete={() => setCustom(false)} />}
           {notYet && <div className="note" style={{ color: 'var(--warn)' }}>{emp.name} débute le {dayMonth(emp.hire_date)} : retirez cet horaire. Pour un début plus tôt, changez la date d’embauche dans sa fiche (Équipe).</div>}
@@ -155,6 +179,20 @@ function Editor({ emp, day, presets, notYet, shifts, reload, close }: any) {
               <button className="chip" onClick={() => setCustom(true)}>Autre horaire</button>
             </div>
           </div>}
+          {!notYet && !absence && (
+            <div className="stack" style={{ gap: 8 }}>
+              <div className="soft small">Ou marquer une absence{shifts.length ? ' (ses horaires de ce jour-là seront retirés)' : ''}</div>
+              <div className="chips">
+                {Object.entries(ABS_LABEL).map(([code, label]) => (
+                  <button key={code} className="chip" disabled={a.busy} onClick={() => setAbs(code)}>{label}</button>
+                ))}
+              </div>
+              <div className="row" style={{ gap: 8 }}>
+                <input className="input" style={{ width: 160 }} aria-label="Autre code d’absence" placeholder="Autre code (ex. RTT)" value={otherCode} maxLength={12} onChange={(e) => setOtherCode(e.target.value.replace(/[^\p{L}]/gu, ''))} />
+                <button className="btn small" disabled={a.busy || !otherCode} onClick={() => setAbs(otherCode)}>Marquer</button>
+              </div>
+            </div>
+          )}
           {shifts.length > 0 && (
             <button className="btn danger" disabled={a.busy} onClick={() => a.run(async () => {
               for (const s of shifts) await api('/api/manager', { action: 'shift-delete', id: s.id });
@@ -162,6 +200,84 @@ function Editor({ emp, day, presets, notYet, shifts, reload, close }: any) {
             })}>Mettre en repos ce jour-là</button>
           )}
           <div className="err" role="alert">{a.err}</div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+const ABS_LABEL: Record<string, string> = { CP: 'Congés payés', CSS: 'Congé sans solde', AM: 'Arrêt maladie', RTT: 'RTT', FORMATION: 'Formation' };
+
+/** Importer un planning tenu dans Excel ou Google Sheets : une ligne par personne, une colonne par jour. */
+function ImportPanel({ close, done }: any) {
+  const [text, setText] = useState('');
+  const [file, setFile] = useState('');
+  const [poste, setPoste] = useState('');
+  const [publish, setPublish] = useState(true);
+  const [team, setTeam] = useState<Set<string> | null>(null);
+  const [showNames, setShowNames] = useState(false);
+  const a = useAction();
+  useEffect(() => {
+    api('/api/manager?view=team').then((r) => setTeam(new Set((r.team || []).map((p: any) => nameKey(p.name))))).catch(() => setTeam(new Set()));
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [close]);
+  const res = useMemo(() => (text.trim() ? parsePlanning(parseTable(text), today()) : null), [text]);
+  const fresh = res && team ? res.people.filter((p) => !team.has(nameKey(p.name))) : [];
+  const noPoste = fresh.filter((p) => !p.poste).length;
+  const readFile = async (f: File) => {
+    // Un CSV d'Excel peut être en Windows-1252 : on le relit dans ce codage si l'UTF-8 donne des caractères cassés.
+    const buf = await f.arrayBuffer();
+    let t = new TextDecoder('utf-8').decode(buf);
+    if (t.includes('\uFFFD')) t = new TextDecoder('windows-1252').decode(buf);
+    setFile(f.name); setText(t);
+  };
+  return (
+    <>
+      <button className="shade" aria-label="Fermer" onClick={close} />
+      <div className="sheet" role="dialog" aria-label="Importer un planning">
+        <div className="in">
+          <div className="row between">
+            <h2>Importer un planning</h2>
+            <button className="btn small" onClick={close}>Fermer</button>
+          </div>
+          <div className="soft small">Depuis Excel ou Google Sheets : une ligne par personne, une colonne par jour. Première colonne : le nom ; en-tête : les dates (1/12, 01/12/2026…). Dans les cases : les horaires (8h-16h, 6h30-14h30), R pour repos, ou un code d’absence (CP, AM…). Une colonne « Poste » est reprise si elle existe.</div>
+          <label className="field">Fichier CSV (dans Excel : Fichier › Enregistrer sous › CSV)
+            <input className="input" type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f).catch(() => a.setErr('Fichier illisible.')); }} />
+          </label>
+          <label className="field">Ou collez ici les cases copiées depuis Excel (avec la ligne des dates)
+            <textarea className="input" rows={4} value={file ? '' : text} placeholder={file ? `Fichier : ${file}` : 'Nom	1/12	2/12…'} onChange={(e) => { setFile(''); setText(e.target.value); }} />
+          </label>
+          {res?.error && <div className="err" role="alert">{res.error}</div>}
+          {res && !res.error && (
+            <div className="card line stack" style={{ gap: 6, padding: 12 }}>
+              <b>Aperçu</b>
+              <div>{res.people.length} personnes{team ? ` : ${fresh.length} ${fresh.length > 1 ? 'nouvelles' : 'nouvelle'}, ${res.people.length - fresh.length} déjà dans l’équipe` : ''}</div>
+              <div>Du {dayMonth(res.dates[0])} au {dayMonth(res.dates[res.dates.length - 1])} : {res.shiftCount} horaires</div>
+              {Object.keys(res.codes).length > 0 && <div>Absences reprises : {Object.entries(res.codes).map(([k, n]) => `${k} (${n})`).join(', ')}</div>}
+              {res.unknown.length > 0 && <div className="small" style={{ color: "var(--warn)" }}>{res.unknown.length} {res.unknown.length > 1 ? 'cases non comprises seront ignorées' : 'case non comprise sera ignorée'} : {res.unknown.slice(0, 4).map((u) => `${u.name} le ${dayMonth(u.day)} « ${u.text} »`).join(', ')}{res.unknown.length > 4 ? '…' : ''}</div>}
+              <div className="small">Pour ces personnes, les jours du fichier remplacent ce qui est déjà au planning.</div>
+              <button type="button" className="btn small" style={{ alignSelf: 'flex-start' }} onClick={() => setShowNames(!showNames)}>{showNames ? 'Cacher les noms' : 'Voir les noms'}</button>
+              {showNames && <div className="small">{res.people.map((p) => p.name + (team && !team.has(nameKey(p.name)) ? ' (nouveau)' : '')).join(', ')}</div>}
+            </div>
+          )}
+          {res && !res.error && noPoste > 0 && (
+            <label className="field">Poste des {noPoste} nouvelles personnes sans poste (ex. Étages)
+              <input className="input" value={poste} maxLength={40} onChange={(e) => setPoste(e.target.value)} />
+            </label>
+          )}
+          {res && !res.error && (
+            <label className="row" style={{ gap: 10, flexWrap: 'nowrap', alignItems: 'flex-start' }}>
+              <input type="checkbox" style={{ marginTop: 4, flex: 'none' }} checked={publish} onChange={(e) => setPublish(e.target.checked)} />
+              <span>Publier tout de suite (sinon, à publier semaine par semaine). Personne n’est prévenu par l’import.</span>
+            </label>
+          )}
+          <div className="err" role="alert">{a.err}</div>
+          <button className="btn gold" disabled={a.busy || !res || !!res.error} onClick={() => a.run(async () => {
+            const r = await api('/api/manager', { action: 'import-planning', people: res!.people, dates: res!.dates, poste, publish });
+            done(r);
+          })}>{a.busy ? 'Import en cours…' : res && !res.error ? `Importer ${res.people.length} personnes` : 'Importer'}</button>
         </div>
       </div>
     </>
