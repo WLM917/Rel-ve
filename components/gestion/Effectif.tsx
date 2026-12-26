@@ -603,37 +603,37 @@ function NeedsGrid({ services, postes, needs, day, canTotal, onChange }: any) {
   useEffect(() => { setRows((cur) => [...postes, ...cur.filter((p) => !postes.includes(p))]); }, [postes]);
   const g = needs || {};
   const val = (svc: string, p: string) => g[svc]?.[p] ?? 0;
-  // Le total d'un service : celui choisi sur la roulette, sinon la somme des postes.
-  const placedOf = (svc: string) => rows.reduce((t, p) => t + val(svc, p), 0);
-  const totalOf = (svc: string) => { const t = g[svc]?.['*'] ?? 0; return t > 0 ? t : placedOf(svc); };
-  // − et + : quand tout est réparti, la roulette suit (elle monte et descend avec les postes) ;
-  // quand on a d'abord choisi un total plus grand sur la roulette, + remplit ce total sans le changer, puis le dépasse.
-  const set = (svc: string, p: string, raw: number) => {
-    const n = Math.max(0, Math.min(200, raw));
-    const cur = g[svc] || {};
-    const t = cur['*'] ?? 0, before = placedOf(svc), after = before - (cur[p] ?? 0) + n;
-    const star = t > 0 && (after > t || before >= t) ? after : t;
-    onChange({ ...g, [svc]: { ...cur, [p]: n, ...(t > 0 ? { '*': star } : {}) } });
-  };
+  const set = (svc: string, p: string, n: number) => onChange({ ...g, [svc]: { ...(g[svc] || {}), [p]: Math.max(0, Math.min(200, n)) } });
+  // Combien sont prévus au planning ce jour-là, pour ce poste et ce service.
+  const planned = (svc: string, p: string) => day ? (day.services.find((v: any) => v.id === svc)?.rows.find((r: any) => r.poste === p)?.planned ?? 0) : null;
   const addRow = () => { const p = add.trim(); if (p && !rows.some((r) => r.toLowerCase() === p.toLowerCase())) setRows([...rows, p]); setAdd(''); };
   return (
     <div className="stack" style={{ gap: 10 }}>
       <div className="scroll">
         <table className="tbl">
-          <thead><tr><th>Poste</th>{services.map((v: any) => (
-            <th key={v.id} style={{ textAlign: 'center', verticalAlign: 'middle' }}>
-              <div className="row" style={{ gap: 8, justifyContent: 'center', flexWrap: 'nowrap', alignItems: 'center' }}>
-                <span>{v.label}</span>
-                {canTotal && <Wheel value={Math.min(totalOf(v.id), WMAX)} label={`Nombre de personnes en tout au service ${v.label}`} onChange={(n) => onChange({ ...g, [v.id]: { ...(g[v.id] || {}), '*': n } })} />}
-              </div>
-            </th>
-          ))}</tr></thead>
+          <thead><tr><th>Poste</th>{services.map((v: any) => {
+            const total = g[v.id]?.['*'] ?? 0;
+            const placed = rows.reduce((t, p) => t + val(v.id, p), 0);
+            return (
+              <th key={v.id} style={{ textAlign: 'center', verticalAlign: 'top' }}>
+                <div className="row" style={{ gap: 8, justifyContent: 'center', flexWrap: 'nowrap', alignItems: 'center' }}>
+                  <span>{v.label}</span>
+                  {canTotal && <Wheel value={total} label={`Nombre de personnes en tout au service ${v.label}`} onChange={(n) => onChange({ ...g, [v.id]: { ...(g[v.id] || {}), '*': n } })} />}
+                </div>
+                {canTotal && total > 0 && (
+                  <div className="small" style={{ fontWeight: 400, marginTop: 4, color: placed === total ? 'var(--ok)' : 'var(--gold2)' }}>
+                    {placed < total ? `${total - placed} à répartir` : placed === total ? 'tout est réparti' : `${placed} par poste, plus que ${total}`}
+                  </div>
+                )}
+              </th>
+            );
+          })}</tr></thead>
           <tbody>
             {rows.map((p) => (
               <tr key={p}>
                 <td><b>{p}</b></td>
                 {services.map((v: any) => {
-                  const n = val(v.id, p);
+                  const n = val(v.id, p), pl = planned(v.id, p);
                   return (
                     <td key={v.id} style={{ textAlign: 'center' }}>
                       <div className="row" style={{ gap: 6, justifyContent: 'center', flexWrap: 'nowrap' }}>
@@ -641,30 +641,18 @@ function NeedsGrid({ services, postes, needs, day, canTotal, onChange }: any) {
                         <b style={{ minWidth: 24, fontSize: 18, color: n ? 'var(--gold2)' : 'var(--mute)' }} aria-live="polite">{n}</b>
                         <button type="button" className="btn small" aria-label={`Un ${p} de plus au service ${v.label}`} onClick={() => set(v.id, p, n + 1)} style={{ minWidth: 40, padding: 0 }}>+</button>
                       </div>
+                      {pl != null && (n > 0 || pl > 0) && (
+                        <div className="small" style={{ marginTop: 4, color: pl < n ? 'var(--warn)' : 'var(--mute)' }}>{pl} prévu{pl > 1 ? 's' : ''}{pl < n ? ` · il en manque ${n - pl}` : pl > n ? ` · ${pl - n} en plus` : ''}</div>
+                      )}
                     </td>
                   );
                 })}
               </tr>
             ))}
           </tbody>
-          {canTotal && rows.length > 0 && (
-            <tfoot>
-              <tr>
-                <td className="mute small">Réparti</td>
-                {services.map((v: any) => {
-                  const placed = placedOf(v.id), total = totalOf(v.id);
-                  return (
-                    <td key={v.id} style={{ textAlign: 'center' }} aria-label={`${v.label} : ${placed} répartis sur ${total}`}>
-                      <b style={{ fontSize: 17, color: placed === total ? 'var(--ok)' : 'var(--warn)' }}>{placed}/{total}</b>
-                      {placed !== total && <div className="small" style={{ color: 'var(--warn)' }}>{placed < total ? `${total - placed} à répartir` : `${placed - total} de plus que le total`}</div>}
-                    </td>
-                  );
-                })}
-              </tr>
-            </tfoot>
-          )}
         </table>
       </div>
+      {day && <div className="mute small">Sous chaque chiffre : combien sont prévus au planning le {longDay(day.day).toLowerCase()}.</div>}
       {!rows.length && <div className="mute small">Aucun poste pour l’instant : indiquez le poste de chacun dans Équipe, ou ajoutez-en un ici.</div>}
       <div className="row">
         <input className="input" aria-label="Ajouter un poste" placeholder="Ajouter un poste (ex. Runner)" value={add} onChange={(e) => setAdd(e.target.value)} maxLength={40}
