@@ -420,9 +420,7 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
         <WeekNav start={start} onChange={setStart} />
       </div>
 
-      {!s.hasNeeds && (
-        <div className="card line soft small">Indiquez plus bas combien il vous faut de personnes par poste à chaque service. Relève regarde le planning et vous montre ce qui manque.</div>
-      )}
+      {!s.hasNeeds && <FromPlanning s={s} start={start} reload={reload} />}
 
       <div className="row" style={{ alignItems: 'flex-start', gap: 20 }}>
         <div className="card scroll" style={{ flex: '999 1 520px', padding: '8px 12px' }}>
@@ -527,7 +525,7 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
           );
         })()}
       </div>
-      <Services s={s} reload={reload} />
+      <Services s={s} reload={reload} start={start} />
     </div>
   );
 }
@@ -665,8 +663,31 @@ function NeedsGrid({ services, postes, needs, day, canTotal, onChange }: any) {
   );
 }
 
-function Services({ s, reload }: any) {
+/** Pas encore de besoins : on peut les reprendre du planning (ce qui y est prévu devient le besoin). */
+function FromPlanning({ s, start, reload }: any) {
+  const a = useAction();
+  const planned = s.days.some((d: any) => d.services.some((v: any) => v.staff > 0));
+  return (
+    <div className="card line stack" style={{ gap: 10 }}>
+      <div className="soft small">Indiquez plus bas combien il vous faut de personnes par poste à chaque service. Relève regarde le planning et vous montre ce qui manque.</div>
+      {s.canEditServices && planned && (
+        <>
+          <div className="small">Votre planning est déjà fait ? Relève peut reprendre ce qui y est prévu : vos horaires deviennent vos services, et le nombre de personnes de chaque service devient votre besoin.</div>
+          <div className="row"><button className="btn gold" disabled={a.busy} onClick={() => a.run(async () => {
+            await api('/api/manager', { action: 'learn-from-planning', start, what: 'needs', services: !s.servicesCustom });
+            await reload();
+          })}>Remplir d’après le planning</button></div>
+        </>
+      )}
+      <div className="err" role="alert">{a.err}</div>
+    </div>
+  );
+}
+
+function Services({ s, reload, start }: any) {
   const [list, setList] = useState<any[]>(s.services.map((x: any) => ({ ...x })));
+  const svcKey = JSON.stringify(s.services);
+  useEffect(() => { setList(s.services.map((x: any) => ({ ...x }))); }, [svcKey]);
   const [saved, setSaved] = useState(false);
   const a = useAction();
   const upd = (i: number, k: string, v: string) => { const n = [...list]; n[i] = { ...n[i], [k]: v }; setList(n); setSaved(false); };
@@ -680,7 +701,7 @@ function Services({ s, reload }: any) {
   return (
     <div className="card stack">
       <h3>Vos services</h3>
-      <div className="soft small">Vos créneaux, avec vos horaires. Une personne compte dans un service si son horaire au planning en couvre au moins 1 h.{!s.servicesCustom ? ' Ceux-ci sont proposés par défaut : adaptez-les.' : ''}</div>
+      <div className="soft small">Vos créneaux, avec vos horaires. Chaque horaire du planning compte dans le service où il tombe le plus (et dans un autre s’il en couvre la moitié).{!s.servicesCustom ? ' Ceux-ci sont proposés par défaut : adaptez-les, ou reprenez ceux de votre planning.' : ''}</div>
       {list.map((v, i) => (
         <div key={v.id || i} className="row" style={{ gap: 8, alignItems: 'flex-end' }}>
           <label className="field" style={{ flex: '1 1 140px' }}>Nom<input className="input" value={v.label} maxLength={20} onChange={(e) => upd(i, 'label', e.target.value)} /></label>
@@ -695,6 +716,7 @@ function Services({ s, reload }: any) {
       <div className="err" role="alert">{a.err}</div>
       <div className="row">
         <button type="button" className="btn gold" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'services-save', services: list }); setSaved(true); await reload(); })}>Enregistrer les services</button>
+        <button type="button" className="btn" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'learn-from-planning', start, what: 'services' }); setSaved(true); await reload(); })}>Reprendre les horaires du planning</button>
         {saved && <span className="note">Enregistré.</span>}
       </div>
     </div>
