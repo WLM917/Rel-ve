@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { addDays, dayMonth, fmtMin, longDay, shortDay, weekLabel } from '@/lib/util';
 import { WEEKDAYS } from '@/lib/staffing';
 import { EXAMPLE_RULES, type CoverRule } from '@/lib/activity';
+import { readFileForUpload } from '../files';
 import { api, CopyButton, useAction, WeekNav } from '../ui';
 
 const dec = (x: number) => (Math.round(x * 10) / 10).toString().replace('.', ',');
@@ -43,9 +44,10 @@ function Rooms({ d, start, goTeam, load }: any) {
       <div className="row between">
         <div>
           <h2>{poste} : ce que demandent les chambres</h2>
-          <div className="soft" style={{ marginTop: 6 }}>Une aide pour décider : tapez les départs et les recouches, Relève calcule combien il faudrait de personnes. Le chiffre retenu reste celui de vos besoins.</div>
+          <div className="soft" style={{ marginTop: 6 }}>Une aide pour décider : tapez les départs et les recouches, ou importez-les depuis le logiciel de l’hôtel. Relève calcule combien il faudrait de personnes. Le chiffre retenu reste celui de vos besoins.</div>
         </div>
       </div>
+      <ReadCounts mode="rooms" defaultDay={day.day} load={load} />
 
       <div className="row" style={{ alignItems: 'flex-start', gap: 20 }}>
         <div className="card scroll" style={{ flex: '999 1 560px', padding: '8px 12px' }}>
@@ -154,6 +156,83 @@ function rangeText(steps: { from: number; n: number }[], unit: string) {
   return parts.join(', ') + ` ${unit}`;
 }
 
+/** Reprendre les chiffres d'une autre appli (logiciel de l'hôtel, appli de réservations) : photo, capture d'écran ou PDF,
+ * lus par Relève puis montrés pour vérification avant d'enregistrer. */
+function ReadCounts({ mode, defaultDay, services, unit, load }: { mode: 'rooms' | 'covers'; defaultDay: string; services?: any[]; unit?: string; load: () => Promise<any> }) {
+  const [open, setOpen] = useState(false);
+  const [found, setFound] = useState<any[] | null>(null);
+  const [msg, setMsg] = useState('');
+  const a = useAction();
+  const label = (id: string) => services?.find((v) => v.id === id)?.label || id;
+  const read = (f: File) => a.run(async () => {
+    setFound(null); setMsg('');
+    const { data } = await readFileForUpload(f);
+    const r = await api('/api/lecture', { file: data, defaultDay });
+    setFound(r.days);
+  });
+  const edit = (i: number, k: string, v: string) => setFound((cur) => cur!.map((x, j) => (j === i ? { ...x, [k]: Math.max(0, Math.round(Number(v) || 0)) } : x)));
+  const save = () => a.run(async () => {
+    const r = mode === 'rooms'
+      ? await api('/api/manager', { action: 'occupancy-bulk', days: found })
+      : await api('/api/manager', { action: 'covers-bulk', items: found });
+    const ds = found!.map((x) => x.day).sort(), span = ds[0] === ds[ds.length - 1] ? `le ${dayMonth(ds[0])}` : `du ${dayMonth(ds[0])} au ${dayMonth(ds[ds.length - 1])}`;
+    setMsg(mode === 'rooms' ? `${r.saved} ${r.saved > 1 ? 'jours enregistrés' : 'jour enregistré'}, ${span}.` : `${r.saved} ${r.saved > 1 ? 'services enregistrés' : 'service enregistré'}, ${span}.`);
+    setFound(null); setOpen(false);
+    await load();
+  });
+  if (!open) return (
+    <div className="row" style={{ gap: 10 }}>
+      <button className="btn" onClick={() => { setOpen(true); setMsg(''); }}>Importer depuis une autre appli (photo, capture, PDF)</button>
+      {msg && <span className="note">{msg}</span>}
+    </div>
+  );
+  return (
+    <div className="card line stack" style={{ gap: 10 }}>
+      <div className="row between">
+        <h3>Importer {mode === 'rooms' ? 'les départs et les recouches' : `les ${unit || 'couverts'} réservés`}</h3>
+        <button className="btn small" onClick={() => { setOpen(false); setFound(null); }}>Fermer</button>
+      </div>
+      <div className="soft small">{mode === 'rooms'
+        ? 'Prenez en photo l’écran ou le rapport du logiciel de l’hôtel, faites une capture, ou choisissez le PDF du rapport (départs, recouches ou chambres occupées, jour par jour).'
+        : 'Prenez en photo l’écran de votre appli de réservations, faites une capture, ou choisissez un PDF. Sans date visible, les chiffres vont sur le jour sélectionné.'} Relève lit les chiffres ; vous les vérifiez avant d’enregistrer.</div>
+      <label className="field">Photo, capture d’écran ou PDF
+        <input className="input" type="file" accept="image/*,application/pdf" disabled={a.busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) read(f); e.target.value = ''; }} />
+      </label>
+      {a.busy && !found && <div className="mute small">Lecture en cours… (quelques secondes)</div>}
+      <div className="err" role="alert">{a.err}</div>
+      {found && (
+        <>
+          <div className="small"><b>Vérifiez ce qui a été lu</b>, corrigez si besoin, puis enregistrez. Ce qui était déjà tapé pour ces jours sera remplacé.</div>
+          <div className="scroll">
+            <table className="tbl">
+              <thead><tr><th>Jour</th>{mode === 'rooms' ? <><th className="num">Départs</th><th className="num">Recouches</th></> : <><th>Service</th><th className="num">{unit || 'Couverts'}</th></>}</tr></thead>
+              <tbody>
+                {found.map((x, i) => (
+                  <tr key={x.day + (x.service || '')}>
+                    <td><b>{longDay(x.day)}</b></td>
+                    {mode === 'rooms' ? (
+                      <>
+                        <td className="num"><input className="input mini" type="number" min={0} inputMode="numeric" aria-label={`Départs ${longDay(x.day)}`} value={x.departs} onChange={(e) => edit(i, 'departs', e.target.value)} /></td>
+                        <td className="num"><input className="input mini" type="number" min={0} inputMode="numeric" aria-label={`Recouches ${longDay(x.day)}`} value={x.recouches} onChange={(e) => edit(i, 'recouches', e.target.value)} /></td>
+                      </>
+                    ) : (
+                      <>
+                        <td>{label(x.service)}</td>
+                        <td className="num"><input className="input mini" type="number" min={0} inputMode="numeric" aria-label={`${label(x.service)} ${longDay(x.day)}`} value={x.n} onChange={(e) => edit(i, 'n', e.target.value)} /></td>
+                      </>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="row"><button className="btn gold" disabled={a.busy} onClick={save}>Enregistrer ces chiffres</button></div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Restaurant, café, commerce : les couverts de chaque service donnent, avec vos paliers, combien il faudrait de monde par poste. */
 function Covers({ c, s, load }: any) {
   const [sel, setSel] = useState('');
@@ -179,8 +258,9 @@ function Covers({ c, s, load }: any) {
     <div className="stack" style={{ gap: 18 }}>
       <div>
         <h2>{c.title}</h2>
-        <div className="soft" style={{ marginTop: 6 }}>Une aide pour décider : tapez les {c.label} de chaque service. Avec vos paliers (plus bas), Relève calcule combien il faudrait de personnes à chaque poste. Le chiffre retenu reste celui de vos besoins.</div>
+        <div className="soft" style={{ marginTop: 6 }}>Une aide pour décider : tapez les {c.label} de chaque service, ou importez-les depuis votre appli de réservations. Avec vos paliers (plus bas), Relève calcule combien il faudrait de personnes à chaque poste. Le chiffre retenu reste celui de vos besoins.</div>
       </div>
+      <ReadCounts mode="covers" defaultDay={day.day} services={services} unit={c.unit} load={load} />
 
       {noRules && (
         <div className="card line soft small">Pas encore de paliers : indiquez plus bas, poste par poste, combien il vous faut de monde selon le nombre de {c.unit}.</div>

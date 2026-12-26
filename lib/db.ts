@@ -124,6 +124,9 @@ create table if not exists absences (
   primary key (user_id, day)
 );
 create index if not exists absences_org_day on absences(org_id, day);
+-- Lectures de photos et de PDF (chiffres d'une autre appli) : limitées chaque jour par établissement.
+create table if not exists read_hits (org_id uuid not null references orgs(id) on delete cascade, at timestamptz not null default now());
+create index if not exists read_hits_org_at on read_hits(org_id, at);
 create table if not exists push_subs (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references users(id) on delete cascade,

@@ -5,6 +5,7 @@ import { sessionsFor } from '@/lib/hours';
 import { asConvention, checkReal, checkWeek, CONVENTIONS, holidayOf, splitWeek } from '@/lib/rules';
 import { activityOf, cleanRules, splitPostes, stepFor, type CoverRule } from '@/lib/activity';
 import { labelFor, nameKey, parseShifts } from '@/lib/importPlanning';
+import { cleanCovers, cleanRooms } from '@/lib/countsRead';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
 import { cleanPlace, placeFromText } from '@/lib/address';
 import { planById } from '@/lib/plans';
@@ -1034,6 +1035,31 @@ export const POST = guard(async (req) => {
         'select services, (select count(*)::int from staff_needs where org_id = $1) as needs from orgs where id = $1', [org]);
       const learned = await learnFromPlanning(org, dates[0], dates[dates.length - 1], { services: !st?.services, needs: !st?.needs });
       return ok({ ...res, first: dates[0], published: publish, learned });
+    }
+
+    case 'occupancy-bulk': {
+      // Départs et recouches de plusieurs jours, repris d'une photo ou d'un PDF après vérification.
+      housekeepingOnly(c);
+      const days = cleanRooms(b.days, today());
+      if (!days.length) throw new UserError('Rien à enregistrer.');
+      for (const d of days)
+        await q(`insert into occupancy(org_id, day, departs, recouches) values ($1, $2, $3, $4)
+                 on conflict (org_id, day) do update set departs = excluded.departs, recouches = excluded.recouches`, [org, d.day, d.departs, d.recouches]);
+      return ok({ saved: days.length });
+    }
+
+    case 'covers-bulk': {
+      // Couverts réservés de plusieurs services, repris d'une photo ou d'un PDF après vérification.
+      const o = await one<any>('select kind, services from orgs where id = $1', [org]);
+      const act = activityOf(o.kind);
+      if (act.mode !== 'covers') throw new UserError('Réservé aux restaurants et commerces.');
+      const svcIds = (Array.isArray(o.services) && o.services.length ? o.services : defaultServices(act.mode, act.unit)).map((x: Service) => x.id);
+      const items = cleanCovers(b.items, svcIds, today());
+      if (!items.length) throw new UserError('Rien à enregistrer.');
+      for (const it of items)
+        await q(`insert into service_covers(org_id, day, service, n) values ($1, $2, $3, $4)
+                 on conflict (org_id, day, service) do update set n = excluded.n`, [org, it.day, it.service, it.n]);
+      return ok({ saved: items.length });
     }
 
     case 'covers-save': {
