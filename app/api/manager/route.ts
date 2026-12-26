@@ -330,14 +330,11 @@ async function learnFromPlanning(orgId: string, from: string, to: string, opt: {
       week[`w${w}`] = g;
     }
     const same = (a: any, b: any) => services.every((svc) => postes.every((p) => (a?.[svc.id]?.[p] || 0) === (b?.[svc.id]?.[p] || 0)));
-    // Pour chaque service : le total (la roulette à côté de Matin, Soir…), puis la répartition par poste.
     const sRows: [string, string, string, number][] = [];
     const push = (scope: string, g: Record<string, Record<string, number>>) => {
       let any = false;
       for (const [svc, byP] of Object.entries(g)) {
-        const total = Object.values(byP).reduce((a, n) => a + n, 0);
-        if (total) { sRows.push([scope, svc, '*', total]); any = true; }
-        for (const [p, n] of Object.entries(byP)) sRows.push([scope, svc, p, n]);
+        for (const [p, n] of Object.entries(byP)) { sRows.push([scope, svc, p, n]); any = true; }
       }
       return any;
     };
@@ -427,7 +424,8 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
   const postes = sortPostes([...people.map((e: any) => e.poste || ''), ...needRows.filter((r) => r.poste !== '_' && r.poste !== '*').map((r) => r.poste), ...(hkPoste && roomDays.some((d) => d.minutes) ? [hkPoste] : []), ...rulePostes]).filter(mine);
   const needOf = (scope: string, svc: string, p: string) => needRows.find((r) => r.scope === scope && r.service === svc && samePoste(r.poste, p))?.n ?? 0;
   // Le nombre total de personnes voulu pour un service (la roulette à côté de Matin, Soir…), s'il est choisi.
-  const totalOf = (scope: string, svc: string) => needRows.find((r) => r.scope === scope && r.service === svc && r.poste === '*')?.n ?? null;
+  // La roulette montre maintenant le nombre au planning : un ancien total enregistré n'est plus un besoin.
+  const totalOf = (_scope: string, _svc: string): number | null => null;
   const grid = (scope: string) => Object.fromEntries(services.map((s) => {
     const g: Record<string, number> = Object.fromEntries(postes.map((p) => [p, needOf(scope, s.id, p)]));
     const t = totalOf(scope, s.id);

@@ -7,7 +7,9 @@ import { api, useAction, WeekNav } from '../ui';
 
 type Sel = { userId: string; day: string } | null;
 
-export function Planning({ start, setStart, goTeam }: { start: string; setStart: (s: string) => void; goTeam: () => void }) {
+type Hint = { day: string; service: string; hours: string; planned: number; wanted: number } | null;
+
+export function Planning({ start, setStart, goTeam, hint, closeHint, goEffectif }: { start: string; setStart: (s: string) => void; goTeam: () => void; hint?: Hint; closeHint?: () => void; goEffectif?: () => void }) {
   const [d, setD] = useState<any>(null);
   const [sel, setSel] = useState<Sel>(null);
   const [msg, setMsg] = useState('');
@@ -60,6 +62,20 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
           </div>
         )}
       </div>
+      {hint && d.days.includes(hint.day) && (
+        <div className="card goldcard row between" role="status" style={{ gap: 12 }}>
+          <div>
+            <b>{longDay(hint.day)} · {hint.service} ({hint.hours})</b>
+            <div className="small">{hint.planned} {hint.planned > 1 ? 'personnes' : 'personne'} au planning, vous en voulez {hint.wanted}. {hint.wanted > hint.planned
+              ? `Ajoutez ${hint.wanted - hint.planned} ${hint.wanted - hint.planned > 1 ? 'personnes' : 'personne'} : touchez une case de ce jour.`
+              : hint.wanted < hint.planned ? `Retirez ${hint.planned - hint.wanted} ${hint.planned - hint.wanted > 1 ? 'personnes' : 'personne'} : touchez une case de ce jour.` : 'C’est déjà le bon nombre.'}</div>
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            {goEffectif && <button className="btn small" style={{ borderColor: 'var(--dark)', color: 'var(--dark)' }} onClick={goEffectif}>Retour à l’effectif</button>}
+            {closeHint && <button className="btn small" style={{ borderColor: 'var(--dark)', color: 'var(--dark)' }} onClick={closeHint}>Fermer</button>}
+          </div>
+        </div>
+      )}
       {(msg || a.err) && <div role="status" className={a.err ? 'err' : 'note'}>{a.err || msg}</div>}
       {d.seen.unseen.length > 0 && <div className="mute small">Pas encore vu : {d.seen.unseen.join(', ')}</div>}
       {d.holidays?.some(Boolean) && <div className="mute small">Jour férié cette semaine : {d.days.map((day: string, i: number) => d.holidays[i] ? `${d.holidays[i]} (${longDay(day)})` : null).filter(Boolean).join(', ')}.</div>}
@@ -79,7 +95,7 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
               <tr>
                 <th style={{ textAlign: 'left', paddingLeft: 16 }}>Équipe</th>
                 {d.days.map((day: string, i: number) => (
-                  <th key={day} className={day === t ? 'today' : ''}>{shortDay(day)}
+                  <th key={day} className={day === t ? 'today' : ''} style={hint?.day === day ? { boxShadow: 'inset 0 -3px 0 var(--gold2)', color: 'var(--gold2)' } : undefined}>{shortDay(day)}
                     {d.holidays?.[i] && <small style={{ display: 'block', color: 'var(--gold2)', fontWeight: 600 }} title={d.holidays[i]}>Férié</small>}
                   </th>
                 ))}
@@ -96,7 +112,7 @@ export function Planning({ start, setStart, goTeam }: { start: string; setStart:
                     const ok = inMission(e, day) && !notYet;
                     const pressed = !!sel && sel.userId === e.id && sel.day === day;
                     return (
-                      <td key={day}>
+                      <td key={day} style={hint?.day === day ? { background: '#2a2416' } : undefined}>
                         <button type="button" className={`cell${ok ? '' : notYet ? ' soon' : ' off'}`} disabled={!ok} aria-pressed={pressed}
                           aria-label={notYet ? `${e.name}, ${longDay(day)} : débute le ${dayMonth(e.hire_date)}` : `${e.name}, ${longDay(day)}`} onClick={() => setSel({ userId: e.id, day })}>
                           {notYet ? <span>Débute le<small>{fmtDay(e.hire_date, { day: 'numeric', month: 'short' })}</small></span> : !ok ? <span>Hors mission</span> : list.length === 0 ? (abs ? <span className="abs" title="Absence">{abs.code}</span> : <span>Repos</span>) : list.map((s: any) => (

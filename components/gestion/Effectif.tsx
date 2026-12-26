@@ -7,7 +7,7 @@ import { api, CopyButton, useAction, WeekNav } from '../ui';
 
 const dec = (x: number) => (Math.round(x * 10) / 10).toString().replace('.', ',');
 
-export function Effectif({ start, setStart, goTeam }: { start: string; setStart: (s: string) => void; goTeam: () => void }) {
+export function Effectif({ start, setStart, goTeam, goPlanning }: { start: string; setStart: (s: string) => void; goTeam: () => void; goPlanning: (h: PlanHint) => void }) {
   const [d, setD] = useState<any>(null);
   const a = useAction();
   const load = useCallback(async () => setD(await api(`/api/manager?view=effectif&start=${start}`)), [start]);
@@ -15,7 +15,7 @@ export function Effectif({ start, setStart, goTeam }: { start: string; setStart:
   if (!d) return <p className="mute">{a.err || 'Chargement…'}</p>;
   return (
     <div className="stack" style={{ gap: 28 }}>
-      <Staffing s={d.staffing} start={start} setStart={setStart} reload={load} />
+      <Staffing s={d.staffing} start={start} setStart={setStart} reload={load} goPlanning={goPlanning} />
       {d.rooms && <Rooms d={d.rooms} start={start} goTeam={goTeam} load={load} />}
       {d.covers && <Covers c={d.covers} s={d.staffing} load={load} />}
     </div>
@@ -355,7 +355,7 @@ function applyNeeds(src: any, scope: string, needs: Record<string, Record<string
       }
       v.rows = v.rows.filter((r: any) => r.need > 0 || r.planned > 0 || (r.suggest ?? 0) > 0);
       // Même calcul que le serveur : le total du service, s'il dépasse la somme des postes, laisse des places sans poste précis.
-      const total = want['*'] > 0 ? want['*'] : null;
+      const total = null; // la roulette montre le planning : plus de total à part
       const sumNeed = v.rows.reduce((t: number, r: any) => t + r.need, 0);
       const extraStaff = v.rows.reduce((t: number, r: any) => t + Math.max(0, r.planned - r.need), 0);
       v.total = total;
@@ -375,7 +375,7 @@ function applyNeeds(src: any, scope: string, needs: Record<string, Record<string
   return s;
 }
 
-function Staffing({ s: fromServer, start, setStart, reload }: any) {
+function Staffing({ s: fromServer, start, setStart, reload, goPlanning }: any) {
   const [s, setS] = useState<any>(fromServer);
   const [sel, setSel] = useState('');
   const [wd, setWd] = useState<number | null>(null);
@@ -499,14 +499,14 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
         <div className="card line stack">
           <h3>Besoins du {longDay(day.day).toLowerCase()} seulement</h3>
           <div className="soft small">Pour un jour qui sort de l’ordinaire (un groupe, un jour férié, une fermeture). Les autres semaines ne changent pas. Le tableau du haut se met à jour à chaque − ou +.</div>
-          <NeedsGrid key={'d' + day.day} services={s.services} postes={s.postes} needs={day.needs} day={day} canTotal={s.allPostes} onChange={(needs: any) => change(day.day, needs)} />
+          <NeedsGrid key={'d' + day.day} services={s.services} postes={s.postes} needs={day.needs} day={day} plannedDay={day} goPlanning={goPlanning} canTotal={s.allPostes} onChange={(needs: any) => change(day.day, needs)} />
           <SaveState state={saving} />
         </div>
       )}
 
       <div className="card stack">
         <h3>Vos besoins, service par service (semaine type)</h3>
-        <div className="soft small">{s.allPostes ? `Faites tourner la roulette à côté de ${s.services.map((v: any) => v.label).join(', ').replace(/, ([^,]*)$/, ' ou $1')} pour choisir combien il vous faut de personnes en tout à ce service. Puis, avec − et +, répartissez-les par poste. ` : ''}Chaque changement met tout de suite à jour le tableau du haut, et s’enregistre tout seul.{s.housekeeping ? ` Pour « ${s.housekeeping.poste} », le calcul des chambres vous propose aussi un chiffre chaque jour.` : ''}{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
+        <div className="soft small">{s.allPostes ? `La roulette à côté de ${s.services.map((v: any) => v.label).join(', ').replace(/, ([^,]*)$/, ' ou $1')} montre combien de personnes sont au planning ce jour-là. Pour en avoir plus ou moins, tournez-la : le planning s’ouvre sur ce jour pour ajouter ou retirer quelqu’un. Avec − et +, répartissez par poste. ` : ''}Chaque changement met tout de suite à jour le tableau du haut, et s’enregistre tout seul.{s.housekeeping ? ` Pour « ${s.housekeeping.poste} », le calcul des chambres vous propose aussi un chiffre chaque jour.` : ''}{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
         <div className="chips">
           {WEEKDAYS.map((w, i) => <button key={w} type="button" className="chip" aria-pressed={weekday === i} onClick={() => pickWeekday(i)}>{w}</button>)}
         </div>
@@ -515,7 +515,7 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
           const thisDay = s.days.find((x: any) => weekdayOf(x.day) === weekday);
           return (
             <>
-              <NeedsGrid key={'w' + weekday} services={s.services} postes={s.postes} needs={s.week[scope]} day={thisDay && !thisDay.custom ? thisDay : null} canTotal={s.allPostes} onChange={(needs: any) => change(scope, needs)} />
+              <NeedsGrid key={'w' + weekday} services={s.services} postes={s.postes} needs={s.week[scope]} day={thisDay && !thisDay.custom ? thisDay : null} plannedDay={thisDay} goPlanning={goPlanning} canTotal={s.allPostes} onChange={(needs: any) => change(scope, needs)} />
               {thisDay?.custom && <div className="small" style={{ color: 'var(--gold2)' }}>Le {longDay(thisDay.day).toLowerCase()} a des besoins spéciaux : la semaine type ne change pas ce jour-là.</div>}
               <div className="row" style={{ gap: 8 }}>
                 <SaveState state={saving} />
@@ -597,7 +597,9 @@ function Wheel({ value, onChange, label }: { value: number; onChange: (n: number
   );
 }
 
-function NeedsGrid({ services, postes, needs, day, canTotal, onChange }: any) {
+export type PlanHint = { day: string; service: string; hours: string; planned: number; wanted: number };
+
+function NeedsGrid({ services, postes, needs, day, plannedDay, goPlanning, canTotal, onChange }: any) {
   const [rows, setRows] = useState<string[]>(postes);
   const [add, setAdd] = useState('');
   useEffect(() => { setRows((cur) => [...postes, ...cur.filter((p) => !postes.includes(p))]); }, [postes]);
@@ -612,17 +614,19 @@ function NeedsGrid({ services, postes, needs, day, canTotal, onChange }: any) {
       <div className="scroll">
         <table className="tbl">
           <thead><tr><th>Poste</th>{services.map((v: any) => {
-            const total = g[v.id]?.['*'] ?? 0;
+            // La roulette = le nombre de personnes au planning ce jour-là pour ce service. La tourner ouvre le planning de ce jour.
+            const total = plannedDay?.services.find((x: any) => x.id === v.id)?.staff ?? 0;
             const placed = rows.reduce((t, p) => t + val(v.id, p), 0);
             return (
               <th key={v.id} style={{ textAlign: 'center', verticalAlign: 'top' }}>
                 <div className="row" style={{ gap: 8, justifyContent: 'center', flexWrap: 'nowrap', alignItems: 'center' }}>
                   <span>{v.label}</span>
-                  {canTotal && <Wheel value={total} label={`Nombre de personnes en tout au service ${v.label}`} onChange={(n) => onChange({ ...g, [v.id]: { ...(g[v.id] || {}), '*': n } })} />}
+                  {canTotal && plannedDay && <Wheel value={Math.min(total, WMAX)} label={`Personnes au planning le ${longDay(plannedDay.day).toLowerCase()}, service ${v.label} : changer au planning`}
+                    onChange={(n) => goPlanning?.({ day: plannedDay.day, service: v.label, hours: svcHours(v), planned: total, wanted: n })} />}
                 </div>
-                {canTotal && total > 0 && (
+                {canTotal && (total > 0 || placed > 0) && (
                   <div className="small" style={{ fontWeight: 400, marginTop: 4, color: placed === total ? 'var(--ok)' : 'var(--gold2)' }}>
-                    {placed < total ? `${total - placed} à répartir` : placed === total ? 'tout est réparti' : `${placed} par poste, plus que ${total}`}
+                    {placed < total ? `${total - placed} à répartir` : placed === total ? 'tout est réparti' : `${placed - total} de plus que le planning`}
                   </div>
                 )}
               </th>
