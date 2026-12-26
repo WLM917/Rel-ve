@@ -330,14 +330,22 @@ async function learnFromPlanning(orgId: string, from: string, to: string, opt: {
       week[`w${w}`] = g;
     }
     const same = (a: any, b: any) => services.every((svc) => postes.every((p) => (a?.[svc.id]?.[p] || 0) === (b?.[svc.id]?.[p] || 0)));
+    // Pour chaque service : le total (la roulette à côté de Matin, Soir…), puis la répartition par poste.
     const sRows: [string, string, string, number][] = [];
-    for (const [scope, g] of Object.entries(week)) for (const [svc, byP] of Object.entries(g)) for (const [p, n] of Object.entries(byP)) sRows.push([scope, svc, p, n]);
+    const push = (scope: string, g: Record<string, Record<string, number>>) => {
+      let any = false;
+      for (const [svc, byP] of Object.entries(g)) {
+        const total = Object.values(byP).reduce((a, n) => a + n, 0);
+        if (total) { sRows.push([scope, svc, '*', total]); any = true; }
+        for (const [p, n] of Object.entries(byP)) sRows.push([scope, svc, p, n]);
+      }
+      return any;
+    };
+    for (const [scope, g] of Object.entries(week)) push(scope, g);
     for (const day of days) {
       const g = grid.get(day)!, w = week[`w${weekday(day)}`];
       if (same(g, w)) continue;
-      let any = false;
-      for (const [svc, byP] of Object.entries(g)) for (const [p, n] of Object.entries(byP)) { sRows.push([day, svc, p, n]); any = true; }
-      if (!any) sRows.push([day, '_', '_', 0]);
+      if (!push(day, g)) sRows.push([day, '_', '_', 0]);
     }
     await tx(async (k) => {
       await k.query('delete from staff_needs where org_id = $1', [orgId]);
@@ -934,7 +942,7 @@ export const POST = guard(async (req) => {
         for (const [poste, v] of Object.entries(byPoste as any)) {
           const p = str(poste, 40), n = Math.round(Number(v));
           if (p === '*') { if (c.all && n >= 0 && n <= 200) rows.push([svc, '*', n]); continue; }
-          if (!p || !(n >= 0 && n <= 50)) continue;
+          if (!p || !(n >= 0 && n <= 200)) continue;
           checkPoste(c, p);
           rows.push([svc, p, n]);
         }

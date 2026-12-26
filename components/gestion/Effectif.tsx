@@ -506,7 +506,7 @@ function Staffing({ s: fromServer, start, setStart, reload }: any) {
 
       <div className="card stack">
         <h3>Vos besoins, service par service (semaine type)</h3>
-        <div className="soft small">{s.allPostes ? 'Faites tourner la roulette à côté de Matin, Soir ou Nuit pour choisir combien il vous faut de personnes en tout à ce service. Puis, avec − et +, répartissez-les par poste. ' : ''}Chaque changement met tout de suite à jour le tableau du haut, et s’enregistre tout seul.{s.housekeeping ? ` Pour « ${s.housekeeping.poste} », le calcul des chambres vous propose aussi un chiffre chaque jour.` : ''}{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
+        <div className="soft small">{s.allPostes ? `Faites tourner la roulette à côté de ${s.services.map((v: any) => v.label).join(', ').replace(/, ([^,]*)$/, ' ou $1')} pour choisir combien il vous faut de personnes en tout à ce service. Puis, avec − et +, répartissez-les par poste. ` : ''}Chaque changement met tout de suite à jour le tableau du haut, et s’enregistre tout seul.{s.housekeeping ? ` Pour « ${s.housekeeping.poste} », le calcul des chambres vous propose aussi un chiffre chaque jour.` : ''}{!s.allPostes ? ' Vous voyez seulement les postes que vous gérez.' : ''}</div>
         <div className="chips">
           {WEEKDAYS.map((w, i) => <button key={w} type="button" className="chip" aria-pressed={weekday === i} onClick={() => pickWeekday(i)}>{w}</button>)}
         </div>
@@ -551,7 +551,7 @@ function CopyNeeds({ scope, label, needs, reload }: any) {
 }
 
 /** Une roulette de chiffres, comme sur un cadenas à code : on la fait défiler du doigt, ou on touche le chiffre du dessus ou du dessous. */
-const WH = 26, WMAX = 60;
+const WH = 26, WMAX = 200;
 function Wheel({ value, onChange, label }: { value: number; onChange: (n: number) => void; label: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const timer = useRef<any>(null);
@@ -603,7 +603,7 @@ function NeedsGrid({ services, postes, needs, day, canTotal, onChange }: any) {
   useEffect(() => { setRows((cur) => [...postes, ...cur.filter((p) => !postes.includes(p))]); }, [postes]);
   const g = needs || {};
   const val = (svc: string, p: string) => g[svc]?.[p] ?? 0;
-  const set = (svc: string, p: string, n: number) => onChange({ ...g, [svc]: { ...(g[svc] || {}), [p]: Math.max(0, Math.min(50, n)) } });
+  const set = (svc: string, p: string, n: number) => onChange({ ...g, [svc]: { ...(g[svc] || {}), [p]: Math.max(0, Math.min(200, n)) } });
   // Combien sont prévus au planning ce jour-là, pour ce poste et ce service.
   const planned = (svc: string, p: string) => day ? (day.services.find((v: any) => v.id === svc)?.rows.find((r: any) => r.poste === p)?.planned ?? 0) : null;
   const addRow = () => { const p = add.trim(); if (p && !rows.some((r) => r.toLowerCase() === p.toLowerCase())) setRows([...rows, p]); setAdd(''); };
@@ -612,13 +612,15 @@ function NeedsGrid({ services, postes, needs, day, canTotal, onChange }: any) {
       <div className="scroll">
         <table className="tbl">
           <thead><tr><th>Poste</th>{services.map((v: any) => {
-            const total = g[v.id]?.['*'] ?? 0;
             const placed = rows.reduce((t, p) => t + val(v.id, p), 0);
+            // Sans total choisi, la roulette montre la somme des postes (ce qui est demandé en tout à ce service).
+            const total = g[v.id]?.['*'] ?? 0;
+            const shown = total > 0 ? total : placed;
             return (
               <th key={v.id} style={{ textAlign: 'center', verticalAlign: 'top' }}>
                 <div className="row" style={{ gap: 8, justifyContent: 'center', flexWrap: 'nowrap', alignItems: 'center' }}>
                   <span>{v.label}</span>
-                  {canTotal && <Wheel value={total} label={`Nombre de personnes en tout au service ${v.label}`} onChange={(n) => onChange({ ...g, [v.id]: { ...(g[v.id] || {}), '*': n } })} />}
+                  {canTotal && <Wheel value={Math.min(shown, WMAX)} label={`Nombre de personnes en tout au service ${v.label}`} onChange={(n) => onChange({ ...g, [v.id]: { ...(g[v.id] || {}), '*': n } })} />}
                 </div>
                 {canTotal && total > 0 && (
                   <div className="small" style={{ fontWeight: 400, marginTop: 4, color: placed === total ? 'var(--ok)' : 'var(--gold2)' }}>
