@@ -254,11 +254,7 @@ async function team(c: Ctx) {
   return rows.filter((r) => sees(c, r)).map((r) => (c.owner ? r : { ...r, hourly_cost: undefined, dpae_at: undefined, dpae_ref: undefined, onboarding: undefined, docs: undefined, contract_status: undefined }));
 }
 
-/**
- * Reprendre ce que dit le planning : les horaires habituels (pour « Ajouter un horaire »), les services (Matin, Soir…)
- * et, s'il n'y en a pas encore, les besoins : le nombre de personnes prévu par service et par poste.
- * Semaine type = ce qu'on voit le plus souvent ce jour de la semaine ; un jour qui s'en écarte garde ses propres chiffres.
- */
+/** Reprendre ce que dit le planning : les horaires habituels (pour « Ajouter un horaire ») et les services (Matin, Soir…). */
 async function learnFromPlanning(orgId: string, from: string, to: string, opt: { services: boolean; needs: boolean }) {
   const o = await one<any>('select kind, services, presets from orgs where id = $1', [orgId]);
   const act = activityOf(o.kind);
@@ -293,65 +289,8 @@ async function learnFromPlanning(orgId: string, from: string, to: string, opt: {
     }
   } else if (!o.services) await q('update orgs set services = $1 where id = $2 and services is null', [JSON.stringify(services), orgId]);
 
-  if (opt.needs) {
-    // Combien de personnes de chaque poste, à chaque service, jour par jour.
-    // Seulement les jours où le planning est fait (du premier au dernier jour avec des horaires).
-    const dayList = rows.map((r) => r.day).sort();
-    const days: string[] = [];
-    for (let d = dayList[0]; d <= dayList[dayList.length - 1]; d = addDays(d, 1)) days.push(d);
-    const postes = sortPostes(rows.map((r) => r.poste || '').filter(Boolean));
-    const grid = new Map<string, Record<string, Record<string, number>>>();
-    for (const day of days) {
-      const g: Record<string, Record<string, number>> = {};
-      for (const svc of services) {
-        g[svc.id] = {};
-        for (const p of postes) {
-          const who = new Set(rows.filter((r) => r.day === day && samePoste(r.poste || '', p) && covers({ start: r.d_start, end: r.d_end }, svc, services)).map((r) => r.user_id));
-          if (who.size) g[svc.id][p] = who.size;
-        }
-      }
-      grid.set(day, g);
-    }
-    const weekday = (d: string) => (new Date(d + 'T12:00:00Z').getUTCDay() + 6) % 7;
-    const mode = (xs: number[]) => {
-      const c = new Map<number, number>();
-      for (const x of xs) c.set(x, (c.get(x) || 0) + 1);
-      return [...c.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0] ?? 0;
-    };
-    const week: Record<string, Record<string, Record<string, number>>> = {};
-    for (let w = 0; w < 7; w++) {
-      const ds = days.filter((d) => weekday(d) === w);
-      if (!ds.length) continue;
-      const g: Record<string, Record<string, number>> = {};
-      for (const svc of services) {
-        g[svc.id] = {};
-        for (const p of postes) { const n = mode(ds.map((d) => grid.get(d)![svc.id][p] || 0)); if (n) g[svc.id][p] = n; }
-      }
-      week[`w${w}`] = g;
-    }
-    const same = (a: any, b: any) => services.every((svc) => postes.every((p) => (a?.[svc.id]?.[p] || 0) === (b?.[svc.id]?.[p] || 0)));
-    const sRows: [string, string, string, number][] = [];
-    const push = (scope: string, g: Record<string, Record<string, number>>) => {
-      let any = false;
-      for (const [svc, byP] of Object.entries(g)) {
-        for (const [p, n] of Object.entries(byP)) { sRows.push([scope, svc, p, n]); any = true; }
-      }
-      return any;
-    };
-    for (const [scope, g] of Object.entries(week)) push(scope, g);
-    for (const day of days) {
-      const g = grid.get(day)!, w = week[`w${weekday(day)}`];
-      if (same(g, w)) continue;
-      if (!push(day, g)) sRows.push([day, '_', '_', 0]);
-    }
-    await tx(async (k) => {
-      await k.query('delete from staff_needs where org_id = $1', [orgId]);
-      if (sRows.length) await k.query(
-        `insert into staff_needs(org_id, scope, service, poste, n) select $1, s, v, p, n from unnest($2::text[], $3::text[], $4::text[], $5::int[]) as t(s, v, p, n)`,
-        [orgId, sRows.map((r) => r[0]), sRows.map((r) => r[1]), sRows.map((r) => r[2]), sRows.map((r) => r[3])]);
-    });
-    out.needs = true;
-  }
+  // Les besoins ne sont plus copiés : un jour sans besoins enregistrés part déjà de ce qui est prévu au planning.
+  if (opt.needs) out.needs = true;
   return out;
 }
 
@@ -412,7 +351,7 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
     q<{ user_id: string; day: string; d_start: string; d_end: string }>(
       'select user_id, day, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on', [orgId, addDays(start, -1), addDays(end, 1)]),
     q<{ scope: string; service: string; poste: string; n: number }>(
-      `select scope, service, poste, n from staff_needs where org_id = $1 and (scope like 'w%' or scope between $2 and $3)`, [orgId, start, end]),
+      `select scope, service, poste, n from staff_needs where org_id = $1 and scope between $2 and $3`, [orgId, start, end]),
   ]);
   const absent = new Set((await q<{ user_id: string; day: string }>(
     'select user_id, day from absences where org_id = $1 and day between $2 and $3', [orgId, start, end])).map((r) => `${r.user_id}|${r.day}`));
@@ -423,15 +362,6 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
   const rulePostes = coverInfo ? coverInfo.rules.filter((r) => Object.values(coverInfo.byDay).some((m) => Object.values(m).some((n) => (stepFor(r, n) ?? 0) > 0))).map((r) => r.poste) : [];
   const postes = sortPostes([...people.map((e: any) => e.poste || ''), ...needRows.filter((r) => r.poste !== '_' && r.poste !== '*').map((r) => r.poste), ...(hkPoste && roomDays.some((d) => d.minutes) ? [hkPoste] : []), ...rulePostes]).filter(mine);
   const needOf = (scope: string, svc: string, p: string) => needRows.find((r) => r.scope === scope && r.service === svc && samePoste(r.poste, p))?.n ?? 0;
-  // Le nombre total de personnes voulu pour un service (la roulette à côté de Matin, Soir…), s'il est choisi.
-  // La roulette montre maintenant le nombre au planning : un ancien total enregistré n'est plus un besoin.
-  const totalOf = (_scope: string, _svc: string): number | null => null;
-  const grid = (scope: string) => Object.fromEntries(services.map((s) => {
-    const g: Record<string, number> = Object.fromEntries(postes.map((p) => [p, needOf(scope, s.id, p)]));
-    const t = totalOf(scope, s.id);
-    if (t != null) g['*'] = t;
-    return [s.id, g];
-  }));
   const first = (n: string) => n.split(' ')[0];
   const span = (a: string, b: string) => { const x = toMin(a); let y = toMin(b); if (y <= x) y += 1440; return [x, y] as const; };
   // Libre et reposé : pas d'horaire ce jour-là, 11 h de repos avant et après le service (12 h pour un mineur), pas de nuit pour un mineur.
@@ -446,51 +376,47 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
     return (!prev.length || s0 - Math.max(...prev) >= rest) && (!next.length || Math.min(...next) - s1 >= rest);
   };
   const hkByDay: Record<string, { planned: number; names: string[]; service: string; free: string[]; need: number }> = {};
-  const days = weekDays(start).map((day, i) => {
+  const days = weekDays(start).map((day) => {
+    // Les besoins se règlent jour par jour. Un jour sans besoins enregistrés part de ce qui est prévu au planning.
     const custom = needRows.some((r) => r.scope === day);
-    const scope = custom ? day : scopeOfWeekday(i);
     // Présents ce jour-là : un intérimaire pendant sa mission, un nouveau à partir de sa date d'embauche.
     // Absent ce jour-là (congé, maladie…) : jamais proposé comme « libre ».
     const present = people.filter((e: any) => (e.contract !== 'interim' || (e.mission_start <= day && e.mission_end >= day)) && (!e.hire_date || e.hire_date <= day) && !absent.has(`${e.id}|${day}`));
-    // Hôtel : les jours où les chambres sont tapées, le besoin aux étages vient du calcul, sur le service où se font les chambres.
+    // Tous ceux qui sont au planning comptent, même avant leur date d'embauche (le planning signale ce cas à part).
+    const whoOf = (svc: Service, p: string) => people.filter((e: any) => samePoste(e.poste || '', p)
+      && shifts.some((s) => s.user_id === e.id && s.day === day && covers({ start: s.d_start, end: s.d_end }, svc, services)));
+    const needAt = (svc: Service, p: string) => (custom ? needOf(day, svc.id, p) : whoOf(svc, p).length);
+    // Hôtel : les jours où les chambres sont tapées, le calcul vise le service où se font les chambres.
     const room = roomDays.find((d) => d.day === day);
     const hkSvc = hkPoste && room && room.minutes
-      ? (services.map((v) => ({ v, n: needOf(scope, v.id, hkPoste) })).sort((x, y) => y.n - x.n)[0].n > 0
-        ? services.map((v) => ({ v, n: needOf(scope, v.id, hkPoste) })).sort((x, y) => y.n - x.n)[0].v
+      ? (services.map((v) => ({ v, n: needAt(v, hkPoste) })).sort((x, y) => y.n - x.n)[0].n > 0
+        ? services.map((v) => ({ v, n: needAt(v, hkPoste) })).sort((x, y) => y.n - x.n)[0].v
         : services.find((v) => covers({ start: '10:00', end: '11:00' }, v)) || services[0])
       : null;
     const svcs = services.map((svc) => {
       const rows = postes.map((p) => {
         // C'est la direction qui fixe le besoin. Pour les étages d'un hôtel, le calcul des chambres n'est qu'une suggestion.
         const isHk = !!(hkSvc && hkSvc.id === svc.id && samePoste(p, hkPoste!));
-        const need = needOf(scope, svc.id, p);
+        const who = whoOf(svc, p);
+        const need = custom ? needOf(day, svc.id, p) : who.length;
         const cv = coverInfo?.byDay[day]?.[svc.id];
         const suggest = isHk ? room!.need : cv != null ? stepFor(ruleOf(p), cv) : null;
         const why = isHk ? 'D’après les chambres à faire' : suggest != null ? `D’après les ${cv} ${act.covers?.unit || 'couverts'} et vos paliers` : null;
-        // Tous ceux qui sont au planning comptent, même avant leur date d'embauche (le planning signale ce cas à part).
-        const who = people.filter((e: any) => samePoste(e.poste || '', p)
-          && shifts.some((s) => s.user_id === e.id && s.day === day && covers({ start: s.d_start, end: s.d_end }, svc, services)));
         const gap = Math.max(0, need - who.length);
         const short = Math.max(gap, suggest != null ? Math.max(0, suggest - who.length) : 0);
         const free = short ? present.filter((e: any) => samePoste(e.poste || '', p) && restedFor(e, day, svc)).map((e: any) => first(e.name)) : [];
         if (isHk) hkByDay[day] = { planned: who.length, names: who.map((e: any) => first(e.name)), service: svc.label, free, need };
         return { poste: p, need, planned: who.length, names: who.map((e: any) => first(e.name)), gap, extra: Math.max(0, who.length - need), suggest, why, svcId: svc.id, free };
       }).filter((r) => r.need > 0 || r.planned > 0 || (r.suggest ?? 0) > 0);
-      // Le total choisi pour le service peut laisser des places « sans poste précis » : n'importe quelle personne en plus les remplit.
-      const total = totalOf(scope, svc.id);
-      const sumNeed = rows.reduce((a, r) => a + r.need, 0), extraStaff = rows.reduce((a, r) => a + Math.max(0, r.planned - r.need), 0);
-      const free = total != null ? Math.max(0, total - sumNeed) : 0;
-      const open = Math.max(0, free - extraStaff);
-      const need = Math.max(total ?? 0, sumNeed), gap = rows.reduce((a, r) => a + r.gap, 0) + open;
-      const openFree = open ? present.filter((e: any) => restedFor(e, day, svc)).map((e: any) => `${first(e.name)}${e.poste ? ` (${String(e.poste).toLowerCase()})` : ''}`) : [];
-      return { ...svc, rows, total, free, open, openFree, need, planned: need - gap, gap, staff: rows.reduce((a, r) => a + r.planned, 0) };
+      const need = rows.reduce((a, r) => a + r.need, 0), gap = rows.reduce((a, r) => a + r.gap, 0);
+      return { ...svc, rows, total: null, free: 0, open: 0, openFree: [], need, planned: need - gap, gap, staff: rows.reduce((a, r) => a + r.planned, 0) };
     });
-    return { day, custom, needs: grid(scope), services: svcs, gap: svcs.reduce((a, s) => a + s.gap, 0) };
+    const needs = Object.fromEntries(services.map((v) => [v.id, Object.fromEntries(postes.map((p) => [p, needAt(v, p)]))]));
+    return { day, custom, needs, services: svcs, gap: svcs.reduce((a, s) => a + s.gap, 0) };
   });
   return {
     services, servicesCustom: Array.isArray(org.services) && org.services.length > 0, postes,
-    week: Object.fromEntries(Array.from({ length: 7 }, (_, i) => [scopeOfWeekday(i), grid(scopeOfWeekday(i))])),
-    days, gap: days.reduce((a, d) => a + d.gap, 0), hasNeeds: needRows.some((r) => r.poste === '*' ? r.n > 0 : postes.some((p) => samePoste(p, r.poste))),
+    days, gap: days.reduce((a, d) => a + d.gap, 0), hasNeeds: days.some((d) => d.custom || d.services.some((v) => v.staff > 0)),
     canEditServices: c.owner, allPostes: c.all,
     housekeeping: hkPoste ? { poste: hkPoste, byDay: hkByDay } : null,
   };
@@ -948,6 +874,14 @@ export const POST = guard(async (req) => {
       // Les besoins sont rattachés aux services : on fige les services proposés par défaut dès le premier enregistrement.
       if (!o.services) await q('update orgs set services = $1 where id = $2 and services is null', [JSON.stringify(defaultServices(act.mode, act.unit)), org]);
       for (const scope of scopes) {
+        // Un manager de poste règle un jour qui n'avait pas encore de besoins : les autres postes gardent les chiffres du planning.
+        if (!c.all && isDate(scope) && !(await one('select 1 from staff_needs where org_id = $1 and scope = $2 limit 1', [org, scope]))) {
+          const full = await effectifView({ ...c, all: true, postes: [] }, mondayOf(scope));
+          const g = full.staffing.days.find((d: any) => d.day === scope)?.needs || {};
+          for (const [svc, byP] of Object.entries(g)) for (const [p, n] of Object.entries(byP as Record<string, number>))
+            if (n > 0 && !c.postes.includes(normPoste(p)))
+              await q('insert into staff_needs(org_id, scope, service, poste, n) values ($1, $2, $3, $4, $5) on conflict do nothing', [org, scope, svc, p, n]);
+        }
         if (c.all) await q('delete from staff_needs where org_id = $1 and scope = $2', [org, scope]);
         else await q('delete from staff_needs where org_id = $1 and scope = $2 and lower(trim(poste)) = any($3)', [org, scope, c.postes]);
         for (const [svc, p, n] of rows) if (n > 0)
