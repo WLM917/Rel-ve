@@ -603,10 +603,18 @@ function NeedsGrid({ services, postes, needs, day, canTotal, onChange }: any) {
   useEffect(() => { setRows((cur) => [...postes, ...cur.filter((p) => !postes.includes(p))]); }, [postes]);
   const g = needs || {};
   const val = (svc: string, p: string) => g[svc]?.[p] ?? 0;
-  const set = (svc: string, p: string, n: number) => onChange({ ...g, [svc]: { ...(g[svc] || {}), [p]: Math.max(0, Math.min(200, n)) } });
   // Le total d'un service : celui choisi sur la roulette, sinon la somme des postes.
   const placedOf = (svc: string) => rows.reduce((t, p) => t + val(svc, p), 0);
   const totalOf = (svc: string) => { const t = g[svc]?.['*'] ?? 0; return t > 0 ? t : placedOf(svc); };
+  // − et + : quand tout est réparti, la roulette suit (elle monte et descend avec les postes) ;
+  // quand on a d'abord choisi un total plus grand sur la roulette, + remplit ce total sans le changer, puis le dépasse.
+  const set = (svc: string, p: string, raw: number) => {
+    const n = Math.max(0, Math.min(200, raw));
+    const cur = g[svc] || {};
+    const t = cur['*'] ?? 0, before = placedOf(svc), after = before - (cur[p] ?? 0) + n;
+    const star = t > 0 && (after > t || before >= t) ? after : t;
+    onChange({ ...g, [svc]: { ...cur, [p]: n, ...(t > 0 ? { '*': star } : {}) } });
+  };
   const addRow = () => { const p = add.trim(); if (p && !rows.some((r) => r.toLowerCase() === p.toLowerCase())) setRows([...rows, p]); setAdd(''); };
   return (
     <div className="stack" style={{ gap: 10 }}>
