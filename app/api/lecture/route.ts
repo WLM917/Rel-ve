@@ -49,7 +49,7 @@ export const POST = guard(async (req) => {
         n: { type: 'integer', description: `Nombre de ${unit} (personnes) réservés pour ce service` },
       }, required: ['day', 'service', 'n'] } } }, required: ['days'] };
   const ask = rooms
-    ? `Ce document vient du logiciel d'un hôtel. Relève, pour chaque jour visible, le nombre de départs et le nombre de recouches (chambres occupées à refaire). Si seuls les arrivées et les chambres occupées apparaissent, recouches = chambres occupées − arrivées du jour. N'invente aucun chiffre : ne mets que les jours lisibles.`
+    ? `Ce document vient du logiciel d'un hôtel (par exemple le rapport « Housekeeping Forecast » d'OPERA Cloud). Relève, pour chaque jour visible, le nombre de départs (« Departures », « Departure Rooms », « Dép. ») et le nombre de recouches (« Stayovers », « Stay Over Rooms », chambres occupées à refaire). Si seuls les arrivées et les chambres occupées apparaissent, recouches = chambres occupées − arrivées du jour. Compte des chambres, pas des personnes. N'invente aucun chiffre : ne mets que les jours lisibles.`
     : `Ce document vient d'une appli de réservations de restaurant. Relève, pour chaque jour et chaque service visibles, le nombre de ${unit} réservés (des personnes, pas des tables). Range chaque réservation dans le service correspondant à son heure. N'invente aucun chiffre.`;
   const content = [
     m[1] === 'application/pdf'
