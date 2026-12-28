@@ -115,6 +115,8 @@ create table if not exists service_covers (
   primary key (org_id, day, service)
 );
 alter table orgs add column if not exists cover_rules jsonb;
+-- Minimum par poste et par service, tous les jours (facultatif) : « Réception · Nuit · au moins 1 ».
+alter table orgs add column if not exists min_rules jsonb;
 -- Un code d'absence sur un jour (CP, maladie…), repris d'un planning importé ou mis à la main.
 create table if not exists absences (
   org_id uuid not null references orgs(id) on delete cascade,

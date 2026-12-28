@@ -85,14 +85,14 @@ export function Pilotage({ start, setStart, goTeam }: { start: string; setStart:
 
       <div className="card stack" style={{ gap: 10 }}>
         <h3>Encadrement en même temps</h3>
-        <div className="soft small">Quand vous mettez au planning plusieurs cadres sur les mêmes heures sans les avoir demandés dans vos besoins (onglet Effectif), Relève le signale ici avec le prix de ces heures. À vous de voir si l’un d’eux peut être décalé ou remplacé par un adjoint.</div>
+        <div className="soft small">Quand vous mettez au planning plusieurs cadres sur les mêmes heures sans que vos minimums le demandent (onglet Effectif), Relève le signale ici avec le prix de ces heures. À vous de voir si l’un d’eux peut être décalé ou remplacé par un adjoint.</div>
         {overlaps.length === 0 ? <div className="mute small">Rien à signaler cette semaine.</div> : overlaps.map((o: any, i: number) => (
           <div key={i} className="row between" style={{ borderTop: '1px solid #2b2519', paddingTop: 8 }}>
             <div><b>{longDay(o.day)}{o.service ? ` · ${o.service.toLowerCase()}` : ''}</b><div className="soft small">{names(o.names)} ensemble de {o.from} à {o.to} ({fmtMin(o.minutes)})</div></div>
             <b style={{ color: 'var(--minus)', whiteSpace: 'nowrap' }}>{o.cost == null ? 'coût inconnu' : eur(o.cost)}</b>
           </div>
         ))}
-        {wanted.length > 0 && <div className="mute small">Demandés dans vos besoins, donc pas signalés : {[...new Set(wanted.map((o: any) => `${longDay(o.day).split(' ')[0].toLowerCase()}${o.service ? ` ${o.service.toLowerCase()}` : ''}`))].join(', ')}.</div>}
+        {wanted.length > 0 && <div className="mute small">Demandés par vos minimums, donc pas signalés : {[...new Set(wanted.map((o: any) => `${longDay(o.day).split(' ')[0].toLowerCase()}${o.service ? ` ${o.service.toLowerCase()}` : ''}`))].join(', ')}.</div>}
         <div className="mute small">Cadres : les managers, le chef de cuisine et la direction{d.encadrants.length ? ` (${d.encadrants.join(', ')})` : ''}. Les autres salariés ne sont pas comptés ici.</div>
       </div>
 

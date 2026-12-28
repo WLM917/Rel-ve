@@ -65,3 +65,21 @@ export function cleanRules(v: unknown): { rules: CoverRule[]; error?: string } {
   }
   return { rules };
 }
+
+/** Minimum par poste et par service, valable tous les jours : « Réception · Nuit · au moins 1 ». */
+export type MinRule = { poste: string; service: string; n: number };
+
+/** Garde les minimums valables : un poste, un service connu, de 1 à 50 personnes ; un seul par poste et par service. */
+export function cleanMins(v: unknown, svcIds: string[]): MinRule[] {
+  const out: MinRule[] = [];
+  for (const x of Array.isArray(v) ? v : []) {
+    const poste = String((x as any)?.poste ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    const service = String((x as any)?.service ?? '');
+    const n = Math.round(Number((x as any)?.n));
+    if (!poste || !svcIds.includes(service) || !(n >= 1 && n <= 50)) continue;
+    const same = out.find((r) => r.service === service && r.poste.toLowerCase() === poste.toLowerCase());
+    if (same) same.n = n;
+    else if (out.length < 60) out.push({ poste, service, n });
+  }
+  return out;
+}

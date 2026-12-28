@@ -12,7 +12,7 @@ type Person = [string, string, 'salarie' | 'interim', string, string];
 type Cfg = {
   org: string; kind: string; team: Person[]; shifts: Record<string, Shift | Shift[]>;
   services?: { id: string; label: string; start: string; end: string }[];
-  needs?: (weekday: number) => Record<string, Record<string, number>>;
+  mins?: { poste: string; service: string; n: number }[];
   newcomer: { name: string; inDays: number | 'next-monday' };
   lastWeek: Record<string, string>; seen: string[]; leads: Record<string, string[]>; cost: Record<string, number>;
   partTime: Record<string, number>; minor?: string; ca: number[]; ratio: number;
@@ -26,7 +26,7 @@ type Say = (conv: string, who: string, body: string, ago: string) => Promise<any
 type Ctx = { c: any; org: string; manager: string; ids: Record<string, string>; group: (name: string, members: string[]) => Promise<string>; conv: (name: string) => Promise<string>; read: (conv: string, who: string, ago: string) => Promise<any> };
 
 // Hôtel inventé de 10 personnes : réception jour et nuit, étages le matin, un chef au restaurant.
-// Tous les besoins de la semaine sont couverts ; vendredi, les chambres demanderaient une personne de plus aux étages.
+// La réception est tenue à chaque service ; vendredi, les chambres demanderaient une personne de plus aux étages.
 const HOTEL: Cfg = {
   org: 'Hôtel Sérénade', kind: 'Hôtel',
   team: [
@@ -44,8 +44,8 @@ const HOTEL: Cfg = {
   shifts: { M: ['Matin', '07:00', '14:30'], S: ['Soir', '14:30', '22:00'], N: ['Nuit', '22:00', '05:30'], J: ['Journée', '10:00', '18:00'] },
   lastWeek: {},
   newcomer: { name: 'Nora Petit', inDays: 'next-monday' },
-  // Le restaurant de l'hôtel est fermé le mercredi et le dimanche soir : pas de chef ces soirs-là.
-  needs: (d) => ({ matin: { 'Réception': 1, 'Étages': 2 }, soir: { 'Réception': 1, 'Chef de cuisine': d === 2 || d === 6 ? 0 : 1 }, nuit: { 'Réception': 1 } }),
+  // La réception est toujours tenue : au moins une personne à chaque service.
+  mins: [{ poste: 'Réception', service: 'matin', n: 1 }, { poste: 'Réception', service: 'soir', n: 1 }, { poste: 'Réception', service: 'nuit', n: 1 }],
   seen: ['Hugo Perrin', 'Chloé Martin', 'Mehdi Saïdi', 'Awa Diallo', 'Thomas Girard'],
   leads: { 'Awa Diallo': ['Étages'] },
   cost: { 'Inès Morel': 17.5, 'Chloé Martin': 16.8, 'Mehdi Saïdi': 17.9, 'Hugo Perrin': 18.4, 'Samir Belaïd': 18.6, 'Awa Diallo': 21, 'Léa Fontaine': 16.2, 'Fatou Camara': 24, 'Nora Petit': 16.2, 'Thomas Girard': 28.5 },
@@ -73,17 +73,6 @@ const HOTEL: Cfg = {
 // Restaurant inventé, qui travaille en deux services (midi et soir, avec des coupures).
 // Thomas finit samedi à 23 h 45 et reprend dimanche à 9 h : Relève signale qu'il n'a pas ses 11 heures de repos.
 const MIDI: Shift = ['Midi', '10:45', '15:30'], SOIR: Shift = ['Soir', '18:15', '23:45'];
-const per = (week: number[], fri: number, sat: number, sun: number) => (d: number) => (d < 4 ? week[d] : [fri, sat, sun][d - 4]);
-const RESTAURANT_NEEDS: Record<string, [ReturnType<typeof per>, ReturnType<typeof per>]> = {
-  // poste : [midi, soir], du lundi au dimanche
-  Manager: [per([1, 1, 1, 1], 1, 1, 1), per([1, 1, 1, 1], 2, 2, 1)],
-  Serveur: [per([1, 1, 1, 1], 1, 2, 2), per([1, 1, 1, 1], 3, 3, 2)],
-  Runner: [per([1, 1, 1, 1], 1, 1, 1), per([1, 1, 1, 1], 2, 2, 1)],
-  Bar: [per([0, 0, 0, 0], 0, 0, 1), per([0, 0, 0, 0], 1, 1, 1)],
-  'Chef de cuisine': [per([0, 0, 0, 0], 0, 1, 1), per([0, 0, 0, 0], 1, 1, 0)],
-  Cuisinier: [per([1, 1, 1, 1], 2, 1, 2), per([1, 1, 1, 1], 2, 2, 1)],
-  Plongeur: [per([1, 1, 1, 1], 1, 1, 1), per([1, 1, 1, 1], 1, 1, 1)],
-};
 const RESTAURANT: Cfg = {
   org: 'Brasserie Sérénade', kind: 'Restaurant',
   // M = midi, S = soir, C = coupure (midi + soir), R = repos
@@ -107,11 +96,8 @@ const RESTAURANT: Cfg = {
   ],
   shifts: { M: MIDI, S: SOIR, C: [MIDI, SOIR], E: ['Ouverture', '09:00', '15:30'], P: ['Midi court', '11:00', '15:00'] },
   services: [{ id: 'midi', label: 'Midi', start: '10:45', end: '15:30' }, { id: 'soir', label: 'Soir', start: '18:15', end: '23:45' }],
-  needs: (d) => {
-    const out: Record<string, Record<string, number>> = { midi: {}, soir: {} };
-    for (const [poste, [midi, soir]] of Object.entries(RESTAURANT_NEEDS)) { out.midi[poste] = midi(d); out.soir[poste] = soir(d); }
-    return out;
-  },
+  // Toujours un manager en salle, midi et soir.
+  mins: [{ poste: 'Manager', service: 'midi', n: 1 }, { poste: 'Manager', service: 'soir', n: 1 }],
   lastWeek: {},
   newcomer: { name: 'Sarah Lopez', inDays: 'next-monday' },
   seen: ['Nadia Belkacem', 'Marc Lefèvre', 'Julien Roche', 'Hugo Perrin', 'Thomas Girard', 'Mamadou Sy', 'Chloé Martin', 'Kévin Moreau'],
@@ -169,13 +155,7 @@ export async function createDemo(kind: DemoKind = 'hotel') {
       `insert into orgs(name, kind, city, kiosk_token, presets, is_demo, legal) values ($1, $2, 'Paris', $3, $4, true, $5) returning id`,
       [cfg.org, cfg.kind, newToken(18), JSON.stringify(kind === 'hotel' ? DEFAULT_PRESETS : [MIDI, SOIR].map(([label, start, end]) => ({ label, start, end }))), legal])).rows[0].id;
     if (cfg.services) await c.query('update orgs set services = $1 where id = $2', [JSON.stringify(cfg.services), org]);
-    // Les besoins de la semaine type, fixés par la direction : combien de personnes par poste et par service.
-    // Le total de chaque service (la roulette à côté de Matin, Soir…) est égal à la somme des postes : tout est réparti.
-    if (cfg.needs) for (let w = 0; w < 7; w++) for (const [svc, byPoste] of Object.entries(cfg.needs(w))) {
-      const total = Object.values(byPoste).reduce((a, n) => a + n, 0);
-      for (const [poste, n] of [...Object.entries(byPoste), ['*', total] as [string, number]])
-        if (n > 0) await c.query('insert into staff_needs(org_id, scope, service, poste, n) values ($1, $2, $3, $4, $5)', [org, `w${w}`, svc, poste, n]);
-    }
+    if (cfg.mins) await c.query('update orgs set min_rules = $1 where id = $2', [JSON.stringify(cfg.mins), org]);
     const manager = (await c.query(`insert into users(org_id, role, name) values ($1, 'manager', 'Karim Benali') returning id`, [org])).rows[0].id;
     // Une demande pour rejoindre l'équipe, pour voir le parcours côté responsable.
     await c.query(
