@@ -7,7 +7,7 @@ import { api, CopyButton, useAction, WeekNav } from '../ui';
 
 const dec = (x: number) => (Math.round(x * 10) / 10).toString().replace('.', ',');
 
-export function Effectif({ start, setStart, goTeam }: { start: string; setStart: (s: string) => void; goTeam: () => void }) {
+export function Effectif({ start, setStart, goTeam, goPlanning }: { start: string; setStart: (s: string) => void; goTeam: () => void; goPlanning: (f: Focus) => void }) {
   const [d, setD] = useState<any>(null);
   const a = useAction();
   const load = useCallback(async () => setD(await api(`/api/manager?view=effectif&start=${start}`)), [start]);
@@ -28,14 +28,60 @@ export function Effectif({ start, setStart, goTeam }: { start: string; setStart:
           <WeekNav start={start} onChange={setStart} />
         </div>
         <div className="soft">Relève compare le planning avec {sources}. S’il manque quelqu’un, c’est écrit ici et sous le jour concerné dans le Planning.</div>
-        {d.shortages.length > 0 ? <Shortages list={d.shortages} />
+        {d.shortages.length > 0 ? <Shortages list={d.shortages} onAdd={(day, x) => goPlanning(focusOf(day, x))} />
           : checked ? <div className="card line" style={{ color: 'var(--ok)' }}>Rien ne manque au planning cette semaine.</div>
           : <div className="card line soft small">Rien à comparer pour l’instant : {d.rooms ? 'tapez ou importez les départs et les recouches' : d.covers ? `tapez ou importez les ${d.covers.unit}, avec vos paliers` : 'ajoutez un minimum'} (plus bas).</div>}
       </div>
-      {d.rooms && <Rooms d={d.rooms} start={start} goTeam={goTeam} load={load} />}
+      <Recap s={s} shortages={d.shortages} rooms={d.rooms} goPlanning={goPlanning} />
+      {d.rooms && <Rooms d={d.rooms} hk={s.housekeeping} start={start} goTeam={goTeam} goPlanning={goPlanning} load={load} />}
       {d.covers && <Covers c={d.covers} s={s} load={load} />}
       <Minimums s={s} load={load} />
       <Services s={s} reload={load} start={start} />
+    </div>
+  );
+}
+
+/** Combien de personnes de chaque poste sont au planning chaque jour ; un chiffre ouvre le planning de ce jour, pour ce poste. */
+function Recap({ s, shortages, rooms, goPlanning }: { s: any; shortages: any[]; rooms: any; goPlanning: (f: Focus) => void }) {
+  if (!s.daily?.length) return null;
+  const days: string[] = s.days.map((x: any) => x.day);
+  const gapOf = (day: string, poste: string) => (shortages.find((x) => x.day === day)?.items || []).filter((x: any) => x.poste === poste).reduce((t: number, x: any) => t + x.gap, 0);
+  const isHk = (poste: string) => !!s.housekeeping && poste === s.housekeeping.poste;
+  const total = days.map((_, i) => s.daily.reduce((t: number, r: any) => t + r.days[i], 0));
+  return (
+    <div className="stack" style={{ gap: 10 }}>
+      <div>
+        <h2>Au planning, jour par jour</h2>
+        <div className="soft" style={{ marginTop: 6 }}>Combien de personnes de chaque poste travaillent chaque jour. Touchez un chiffre : le planning s’ouvre sur ce jour, avec seulement ce poste, pour ajouter ou retirer quelqu’un.</div>
+      </div>
+      <div className="card scroll" style={{ padding: '8px 12px' }}>
+        <table className="tbl">
+          <thead><tr><th>Poste</th>{days.map((day) => <th key={day} className="num">{shortDay(day)}</th>)}</tr></thead>
+          <tbody>
+            {s.daily.map((r: any) => (
+              <tr key={r.poste}>
+                <th scope="row" style={{ textAlign: 'left' }}>{r.poste}</th>
+                {r.days.map((n: number, i: number) => {
+                  const day = days[i], gap = gapOf(day, r.poste);
+                  const need = isHk(r.poste) && rooms?.filled ? rooms.days.find((x: any) => x.day === day)?.need : null;
+                  return (
+                    <td key={day} className="num">
+                      <button type="button" className="count" style={gap ? { color: 'var(--warn)', borderColor: 'var(--warn)' } : undefined}
+                        aria-label={`${r.poste}, ${longDay(day)} : ${n} au planning${gap ? `, il en manque ${gap}` : ''}. Ouvrir le planning.`}
+                        onClick={() => goPlanning({ day, postes: r.postes, label: r.poste,
+                          text: gap ? `${longDay(day)} · ${r.poste} : il en manque ${gap}, ${n} au planning.` : `${longDay(day)} · ${r.poste} : ${n} au planning.` })}>{n}</button>
+                      {need != null && need > 0 && <small style={{ display: 'block' }} className="mute">il en faut {need}</small>}
+                      {gap > 0 && <small style={{ display: 'block', color: 'var(--warn)', fontWeight: 600 }}>il en manque {gap}</small>}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+            <tr><th scope="row" style={{ textAlign: 'left' }}>Total</th>{total.map((n, i) => <td key={i} className="num"><b>{n}</b></td>)}</tr>
+          </tbody>
+        </table>
+        {s.housekeeping && rooms?.filled && <div className="mute small" style={{ padding: '8px 4px' }}>« Il en faut » : d’après les départs et les recouches (plus bas).</div>}
+      </div>
     </div>
   );
 }
@@ -44,8 +90,16 @@ const freeText = (free: string[]) => free.length
   ? `Libre et reposé ce jour-là : ${free.slice(0, 6).join(', ')}${free.length > 6 ? ` et ${free.length - 6} autres` : ''}.`
   : 'Personne de libre à ce poste : prévoir un extra ou un intérimaire.';
 
+/** Ce que le planning doit montrer en arrivant d'Effectif : le jour, et seulement les personnes du poste qui manque. */
+export type Focus = { day: string; postes: string[]; label: string; text?: string };
+const plural = (n: number, one: string, many: string) => (n > 1 ? many : one);
+export const focusOf = (day: string, x: any): Focus => ({
+  day, postes: x.postes || [x.poste], label: x.poste,
+  text: `${longDay(day)}, ${x.service.toLowerCase()} · ${x.poste} : il en manque ${x.gap} (${x.reason}, ${x.planned} ${plural(x.planned, 'prévu', 'prévus')}).`,
+});
+
 /** Les manques de la semaine, jour par jour : qui il faudrait de plus au planning, et pourquoi. Aussi affiché dans le Planning. */
-export function Shortages({ list }: { list: any[] }) {
+export function Shortages({ list, onAdd }: { list: any[]; onAdd?: (day: string, x: any) => void }) {
   if (!list?.length) return null;
   return (
     <div className="card line stack" role="status" style={{ gap: 12, borderColor: 'var(--warn)' }}>
@@ -58,6 +112,7 @@ export function Shortages({ list }: { list: any[] }) {
               <span style={{ color: 'var(--warn)', fontWeight: 600 }}>{x.service} · {x.poste} : il en manque {x.gap}</span>
               <span className="soft"> ({x.reason}, {x.planned} prévu{x.planned > 1 ? 's' : ''})</span>
               <div className="mute">{freeText(x.free)}</div>
+              {onAdd && <button type="button" className="btn small" style={{ marginTop: 6 }} onClick={() => onAdd(d.day, x)}>Ajouter quelqu’un au planning</button>}
             </div>
           ))}
         </div>
@@ -67,11 +122,11 @@ export function Shortages({ list }: { list: any[] }) {
 }
 
 /** Hôtel : combien de femmes de chambre, d'après les départs et les recouches. */
-function Rooms({ d, start, goTeam, load }: any) {
+function Rooms({ d, hk, start, goTeam, goPlanning, load }: any) {
   const [sel, setSel] = useState<string>('');
   const a = useAction();
   const o = d.org;
-  const poste = o.housekeeping_poste;
+  const poste = String(o.housekeeping_poste || '').split(',').map((x: string) => x.trim()).filter(Boolean).join(' / ');
   const day = d.days.find((x: any) => x.day === sel) || d.days.find((x: any) => x.gap > 0) || d.days[0];
   const toFind = d.days.filter((x: any) => x.gap > 0).map((x: any) => `${shortDay(x.day)} : ${x.gap}`).join(', ');
   const message = `Bonjour,\n${o.name} cherche du renfort en ${poste.toLowerCase()} pour la semaine ${weekLabel(start)}.\nPersonnes à trouver par jour : ${toFind}.\nPouvez-vous nous dire qui est disponible ?\nMerci,\nLa direction`;
@@ -121,7 +176,13 @@ function Rooms({ d, start, goTeam, load }: any) {
               {day.need ? `D’après les chambres, il faudrait ${day.need} ${day.need > 1 ? 'personnes' : 'personne'} ; ${day.planned} ${day.planned > 1 ? 'sont prévues' : day.planned ? 'est prévue' : 'de prévue'}.` : 'Aucune chambre à faire ce jour-là.'}
             </div>
             {day.names.length > 0 && <div className="small">Prévues{day.service ? ` au service ${day.service.toLowerCase()}` : ''} : {day.names.join(', ')}</div>}
-            {day.gap > 0 && <div className="small">{day.free.length ? `Libre et reposé ce jour-là : ${day.free.join(', ')}.` : 'Personne de libre aux étages ce jour-là : prévoir un extra ou un intérimaire.'}</div>}
+            {day.gap > 0 && <div className="small">{day.free.length ? `Libre et reposé ce jour-là : ${day.free.join(', ')}.` : 'Personne de libre à ce poste ce jour-là : prévoir un extra ou un intérimaire.'}</div>}
+            {hk && day.minutes > 0 && (
+              <button type="button" className="btn dark small" onClick={() => goPlanning({ day: day.day, postes: hk.postes, label: hk.poste,
+                text: day.gap > 0 ? `${longDay(day.day)} · ${hk.poste} : les chambres en demandent ${day.need}, ${day.planned} au planning. Il en manque ${day.gap}.` : `${longDay(day.day)} · ${hk.poste} : ${day.planned} au planning pour ${day.need} demandés par les chambres.` })}>
+                {day.gap > 0 ? `Ajouter ${day.gap > 1 ? `${day.gap} personnes` : 'une personne'} au planning` : 'Voir le planning de ce jour'}
+              </button>
+            )}
           </div>
           <Reglages org={o} reload={load} />
         </div>
@@ -167,8 +228,9 @@ function Reglages({ org, reload }: any) {
         <label className="field" htmlFor="ef-d">Minutes par départ<input id="ef-d" className="input" type="number" min={5} max={180} value={f.minDepart} onChange={set('minDepart')} /></label>
         <label className="field" htmlFor="ef-r">Minutes par recouche<input id="ef-r" className="input" type="number" min={5} max={180} value={f.minRecouche} onChange={set('minRecouche')} /></label>
         <label className="field" htmlFor="ef-h">Heures de travail par jour<input id="ef-h" className="input" type="number" min={1} max={12} step={0.25} value={f.hours} onChange={set('hours')} /></label>
-        <label className="field" htmlFor="ef-p">Poste suivi<input id="ef-p" className="input" value={f.poste} onChange={set('poste')} maxLength={40} /></label>
+        <label className="field" htmlFor="ef-p">Postes suivis<input id="ef-p" className="input" value={f.poste} onChange={set('poste')} maxLength={120} placeholder="Femme de chambre, Valet de chambre" /></label>
       </div>
+      <div className="mute small">Postes suivis : ceux qui font les chambres, séparés par une virgule. Ils comptent ensemble.</div>
       <div className="err" role="alert">{a.err}</div>
       <button className="btn gold" disabled={a.busy}>Enregistrer la cadence</button>
     </form>

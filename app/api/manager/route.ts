@@ -30,7 +30,7 @@ async function manager(): Promise<Ctx> {
   const o = await one<{ housekeeping_poste: string; kind: string; floor_postes: string; kitchen_postes: string }>(
     'select housekeeping_poste, kind, floor_postes, kitchen_postes from orgs where id = $1', [u.org_id]);
   // Hôtel : l'effectif concerne les étages. Restaurant, café, commerce : la salle et la cuisine.
-  const effPostes = activityOf(o?.kind).mode === 'rooms' ? [o?.housekeeping_poste] : [...splitPostes(o?.floor_postes), ...splitPostes(o?.kitchen_postes)];
+  const effPostes = activityOf(o?.kind).mode === 'rooms' ? splitPostes(o?.housekeeping_poste) : [...splitPostes(o?.floor_postes), ...splitPostes(o?.kitchen_postes)];
   return { u, org: u.org_id, owner, all, postes, housekeeping: all || effPostes.some((p) => postes.includes(normPoste(p))) };
 }
 
@@ -341,7 +341,7 @@ function shortagesOf(st: Awaited<ReturnType<typeof staffingView>>) {
   return st.days.map((d) => ({
     day: d.day,
     items: d.services.flatMap((v) => v.rows.filter((r) => r.gap > 0)
-      .map((r) => ({ service: v.label, poste: r.poste, gap: r.gap, planned: r.planned, want: r.want, reason: r.reason, free: r.free }))),
+      .map((r) => ({ service: v.label, poste: r.poste, postes: r.postes, gap: r.gap, planned: r.planned, want: r.want, reason: r.reason, free: r.free }))),
   })).filter((d) => d.items.length);
 }
 
@@ -383,13 +383,18 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
   ]);
   const absent = new Set((await q<{ user_id: string; day: string }>(
     'select user_id, day from absences where org_id = $1 and day between $2 and $3', [orgId, start, end])).map((r) => `${r.user_id}|${r.day}`));
-  const mine = (p: string) => c.all || c.postes.includes(normPoste(p));
-  const hkPoste: string | null = act.mode === 'rooms' && org.housekeeping_poste ? org.housekeeping_poste : null;
-  const ruleOf = (p: string) => coverInfo?.rules.find((r) => samePoste(r.poste, p));
+  // Hôtel : les postes suivis pour les chambres (« Femme de chambre, Valet de chambre ») comptent ensemble, sur une seule ligne.
+  const hkList = act.mode === 'rooms' ? splitPostes(org.housekeeping_poste) : [];
+  const hkPoste: string | null = hkList.length ? hkList.join(' / ') : null;
+  const groupOf = (p: string) => (hkPoste && hkList.some((h) => samePoste(h, p)) ? hkPoste : p);
+  const same = (a: string, b: string) => samePoste(groupOf(a), groupOf(b));
+  const postesOf = (p: string) => (p === hkPoste ? hkList : [p]);
+  const mine = (p: string) => c.all || postesOf(groupOf(p)).some((x) => c.postes.includes(normPoste(x)));
+  const ruleOf = (p: string) => coverInfo?.rules.find((r) => same(r.poste, p));
   const unit = act.covers?.unit || 'couverts';
   // Un poste qui a des paliers et des couverts tapés cette semaine, ou un minimum, a sa ligne, même sans personne pour l'instant.
   const rulePostes = coverInfo ? coverInfo.rules.filter((r) => Object.values(coverInfo.byDay).some((m) => Object.values(m).some((n) => (stepFor(r, n) ?? 0) > 0))).map((r) => r.poste) : [];
-  const postes = sortPostes([...people.map((e: any) => e.poste || ''), ...(hkPoste && roomDays.some((d) => d.minutes) ? [hkPoste] : []), ...rulePostes, ...mins.map((m) => m.poste)]).filter(mine);
+  const postes = sortPostes([...people.map((e: any) => groupOf(e.poste || '')), ...(hkPoste && roomDays.some((d) => d.minutes) ? [hkPoste] : []), ...rulePostes.map(groupOf), ...mins.map((m) => groupOf(m.poste))]).filter(mine);
   const first = (n: string) => n.split(' ')[0];
   const span = (a: string, b: string) => { const x = toMin(a); let y = toMin(b); if (y <= x) y += 1440; return [x, y] as const; };
   // Libre et reposé : pas d'horaire ce jour-là, 11 h de repos avant et après le service (12 h pour un mineur), pas de nuit pour un mineur.
@@ -409,7 +414,7 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
     // Absent ce jour-là (congé, maladie…) : jamais proposé comme « libre ».
     const present = people.filter((e: any) => (e.contract !== 'interim' || (e.mission_start <= day && e.mission_end >= day)) && (!e.hire_date || e.hire_date <= day) && !absent.has(`${e.id}|${day}`));
     // Tous ceux qui sont au planning comptent, même avant leur date d'embauche (le planning signale ce cas à part).
-    const whoOf = (svc: Service, p: string) => people.filter((e: any) => samePoste(e.poste || '', p)
+    const whoOf = (svc: Service, p: string) => people.filter((e: any) => same(e.poste || '', p)
       && shifts.some((s) => s.user_id === e.id && s.day === day && covers({ start: s.d_start, end: s.d_end }, svc, services)));
     // Hôtel : le calcul des chambres vise le service où sont prévues la plupart des personnes des étages (le matin sinon).
     const room = roomDays.find((d) => d.day === day);
@@ -419,30 +424,36 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
       : null;
     const svcs = services.map((svc) => {
       const rows = postes.map((p) => {
-        const isHk = !!(hkSvc && hkSvc.id === svc.id && samePoste(p, hkPoste!));
+        const isHk = !!(hkSvc && hkSvc.id === svc.id && p === hkPoste);
         const who = whoOf(svc, p);
         const cv = coverInfo?.byDay[day]?.[svc.id];
         const suggest = isHk ? room!.need : cv != null ? stepFor(ruleOf(p), cv) : null;
-        const min = mins.find((m) => m.service === svc.id && samePoste(m.poste, p))?.n ?? 0;
+        const min = mins.find((m) => m.service === svc.id && same(m.poste, p))?.n ?? 0;
         const want = Math.max(min, suggest ?? 0);
         const reason = !want ? null : suggest != null && suggest >= min
           ? (isHk ? `les chambres en demandent ${suggest}` : `${cv} ${unit} : il en faut ${suggest}`)
           : `votre minimum : ${min}`;
         const gap = Math.max(0, want - who.length);
-        const free = gap ? present.filter((e: any) => samePoste(e.poste || '', p) && restedFor(e, day, svc)).map((e: any) => first(e.name)) : [];
+        const free = gap ? present.filter((e: any) => same(e.poste || '', p) && restedFor(e, day, svc)).map((e: any) => first(e.name)) : [];
         if (isHk) hkByDay[day] = { planned: who.length, names: who.map((e: any) => first(e.name)), service: svc.label, free, need: suggest ?? 0 };
-        return { poste: p, planned: who.length, names: who.map((e: any) => first(e.name)), suggest, min, want, reason, gap, svcId: svc.id, free };
+        return { poste: p, postes: postesOf(p), planned: who.length, names: who.map((e: any) => first(e.name)), suggest, min, want, reason, gap, svcId: svc.id, free };
       }).filter((r) => r.planned > 0 || r.want > 0);
       return { ...svc, rows, gap: rows.reduce((a, r) => a + r.gap, 0), staff: rows.reduce((a, r) => a + r.planned, 0) };
     });
     return { day, services: svcs, gap: svcs.reduce((a, s) => a + s.gap, 0) };
   });
+  // Le récapitulatif : combien de personnes de chaque poste sont au planning chaque jour (quel que soit le service).
+  const onDay = new Set(shifts.map((x) => `${x.user_id}|${x.day}`));
+  const daily = postes.map((p) => ({
+    poste: p, postes: postesOf(p),
+    days: weekDays(start).map((day) => people.filter((e: any) => same(e.poste || '', p) && onDay.has(`${e.id}|${day}`)).length),
+  })).filter((r) => r.days.some((n) => n > 0) || days.some((d) => d.services.some((v) => v.rows.some((x) => x.poste === r.poste && x.want > 0))));
   return {
     services, servicesCustom: Array.isArray(org.services) && org.services.length > 0, postes,
-    days, gap: days.reduce((a, d) => a + d.gap, 0),
+    days, gap: days.reduce((a, d) => a + d.gap, 0), daily,
     canEditServices: c.owner, allPostes: c.all,
     mins: mins.filter((m) => mine(m.poste)), canEditMins: c.all,
-    housekeeping: hkPoste ? { poste: hkPoste, byDay: hkByDay } : null,
+    housekeeping: hkPoste ? { poste: hkPoste, postes: hkList, byDay: hkByDay } : null,
   };
 }
 
@@ -834,7 +845,7 @@ export const POST = guard(async (req) => {
         if (t != null && !(t > 0 && t < 100)) throw new UserError("L'objectif de ratio doit être un pourcentage entre 1 et 99.");
         await q('update orgs set ratio_target = $1 where id = $2', [t, org]);
       }
-      const name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', hk = str(b.housekeepingPoste, 40) || 'Étages';
+      const name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', hk = splitPostes(str(b.housekeepingPoste, 120)).join(', ') || 'Étages';
       const cur = await one<{ city: string; address: string | null; postcode: string | null; lat: number | null; lon: number | null }>('select city, address, postcode, lat, lon from orgs where id = $1', [org]);
       let where = { city: cur!.city, address: cur!.address, postcode: cur!.postcode, lat: cur!.lat, lon: cur!.lon };
       if (b.place || b.address != null) {
@@ -933,6 +944,61 @@ export const POST = guard(async (req) => {
                        on conflict (user_id, day) do update set code = excluded.code`, [org, e.id, b.day, code]);
       });
       return ok();
+    }
+
+    case 'postes-bulk': {
+      // Changer le poste de plusieurs personnes. Ce qui dépend des postes suit : chambres suivies, salle et cuisine,
+      // managers de ces postes, minimums et paliers.
+      if (!c.all) throw new UserError('Seule la direction change le poste de plusieurs personnes à la fois.');
+      const poste = str(b.poste, 40);
+      if (!poste) throw new UserError('Indiquez le nouveau poste.');
+      const ids = [...new Set((Array.isArray(b.ids) ? b.ids : []).map(String))].slice(0, 500);
+      if (!ids.length) throw new UserError('Cochez au moins une personne.');
+      const people = await q<{ id: string; poste: string }>(
+        `select id, poste from users where org_id = $1 and role = 'employee' and active and id::text = any($2::text[])`, [org, ids]);
+      if (people.length !== ids.length) throw new UserError("Une des personnes cochées n'est plus dans l'équipe.");
+      // Même métier, autre nom (coché) : le nouveau poste prend la place de l'ancien partout. Décoché : un changement de métier.
+      const track = b.track !== false;
+      const olds = sortPostes(people.map((p) => p.poste || '').filter((p) => p && !samePoste(p, poste)));
+      const has = (l: string[], p: string) => l.some((x) => samePoste(x, p));
+      const out = await tx(async (k) => {
+        await k.query('update users set poste = $1 where id = any($2::uuid[])', [poste, people.map((p) => p.id)]);
+        const still = (await k.query<{ poste: string }>(`select distinct poste from users where org_id = $1 and role = 'employee' and active`, [org])).rows.map((r) => r.poste || '');
+        const gone = olds.filter((o) => !has(still, o));
+        // Une liste de postes qui contenait un ancien poste : le nouveau y entre, les postes que plus personne n'occupe en sortent.
+        const relist = (l: string[], add: boolean) => {
+          if (!l.some((x) => has(olds, x))) return null;
+          const next = [...l.filter((x) => !has(gone, x)), ...(add && !has(l, poste) ? [poste] : [])];
+          return next.length ? next : l;
+        };
+        const o = (await k.query('select housekeeping_poste, floor_postes, kitchen_postes, min_rules, cover_rules from orgs where id = $1', [org])).rows[0];
+        const hk = relist(splitPostes(o.housekeeping_poste), track);
+        const floor = relist(splitPostes(o.floor_postes), track), kitchen = relist(splitPostes(o.kitchen_postes), track);
+        if (hk) await k.query('update orgs set housekeeping_poste = $1 where id = $2', [hk.join(', '), org]);
+        if (floor) await k.query('update orgs set floor_postes = $1 where id = $2', [floor.join(', '), org]);
+        if (kitchen) await k.query('update orgs set kitchen_postes = $1 where id = $2', [kitchen.join(', '), org]);
+        // Même métier sous un autre nom : le manager de l'ancien poste garde la main sur les mêmes personnes.
+        for (const l of (await k.query<{ id: string; lead_postes: string[] | null }>('select id, lead_postes from users where org_id = $1 and is_lead', [org])).rows) {
+          const next = relist(l.lead_postes || [], track);
+          if (next) await k.query('update users set lead_postes = $1 where id = $2', [next, l.id]);
+        }
+        // Minimums et paliers d'un poste que plus personne n'occupe : ils passent au nouveau poste.
+        const move = (list: any[]) => {
+          if (!Array.isArray(list) || !gone.length) return null;
+          let moved = false;
+          const res = list.flatMap((r) => {
+            if (!has(gone, r.poste)) return [r];
+            moved = true;
+            return list.some((x) => samePoste(x.poste, poste) && (x.service === undefined || x.service === r.service)) ? [] : [{ ...r, poste }];
+          });
+          return moved ? res : null;
+        };
+        const mins = move(o.min_rules), rules = move(o.cover_rules);
+        if (mins) await k.query('update orgs set min_rules = $1 where id = $2', [JSON.stringify(mins), org]);
+        if (rules) await k.query('update orgs set cover_rules = $1 where id = $2', [JSON.stringify(rules), org]);
+        return { gone, housekeeping: (hk || splitPostes(o.housekeeping_poste)).join(', ') };
+      });
+      return ok({ changed: people.length, poste, ...out });
     }
 
     case 'absence-decide': {
@@ -1118,7 +1184,7 @@ export const POST = guard(async (req) => {
           [cs, ck, str(b.floorPostes, 120) || 'Salle', str(b.kitchenPostes, 120), org]);
         return ok();
       }
-      const hk = str(b.housekeepingPoste, 40) || 'Étages';
+      const hk = splitPostes(str(b.housekeepingPoste, 120)).join(', ') || 'Étages';
       const md = Math.round(Number(b.minDepart)), mr = Math.round(Number(b.minRecouche)), wm = Math.round(Number(b.workMinutes));
       if (!(md >= 5 && md <= 180 && mr >= 5 && mr <= 180)) throw new UserError('Les minutes par chambre doivent être entre 5 et 180.');
       if (!(wm >= 60 && wm <= 720)) throw new UserError('La journée de travail doit être entre 1 h et 12 h.');

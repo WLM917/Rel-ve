@@ -7,7 +7,7 @@ import { Messages, useUnread } from '../Messages';
 import { Effectif } from './Effectif';
 import { Hours } from './Hours';
 import { Pilotage } from './Pilotage';
-import { Planning } from './Planning';
+import { Planning, type Focus } from './Planning';
 import { Settings } from './Settings';
 import { Team, usePending } from './Team';
 
@@ -23,6 +23,8 @@ export function Gestion({ orgName, demo, scope }: { orgName: string; demo?: Demo
   const [start, setStart] = useState(mondayOf(today()));
   const unread = useUnread();
   const { team: pending, absences: absAsked } = usePending();
+  // Depuis Effectif : le planning s'ouvre sur un jour, avec seulement les personnes d'un poste.
+  const [focus, setFocus] = useState<Focus | null>(null);
   useEffect(() => {
     const read = () => {
       const h = window.location.hash.slice(1) as Tab;
@@ -32,7 +34,7 @@ export function Gestion({ orgName, demo, scope }: { orgName: string; demo?: Demo
     window.addEventListener('hashchange', read);
     return () => window.removeEventListener('hashchange', read);
   }, []);
-  const setTab = (t: Tab) => { setTabState(t); history.replaceState(null, '', `#${t}`); window.scrollTo(0, 0); };
+  const setTab = (t: Tab) => { setTabState(t); if (t !== 'planning') setFocus(null); history.replaceState(null, '', `#${t}`); window.scrollTo(0, 0); };
   return (
     <>
       <header className="top">
@@ -54,10 +56,10 @@ export function Gestion({ orgName, demo, scope }: { orgName: string; demo?: Demo
       {demo && <DemoBarManager demo={demo} />}
       <main className="wrap" style={{ paddingTop: 26, paddingBottom: 60 }}>
         <div style={{ padding: '0 max(0px, 0vw)' }}>
-          {tab === 'planning' && <Planning start={start} setStart={setStart} goTeam={() => setTab('equipe')} goEffectif={() => setTab('effectif')} />}
+          {tab === 'planning' && <Planning start={start} setStart={setStart} goTeam={() => setTab('equipe')} goEffectif={() => setTab('effectif')} focus={focus} setFocus={setFocus} />}
           {tab === 'messages' && <Messages split role="manager" />}
           {tab === 'equipe' && <Team />}
-          {tab === 'effectif' && <Effectif start={start} setStart={setStart} goTeam={() => setTab('equipe')} />}
+          {tab === 'effectif' && <Effectif start={start} setStart={setStart} goTeam={() => setTab('equipe')} goPlanning={(f) => { setStart(mondayOf(f.day)); setTab('planning'); setFocus(f); }} />}
           {tab === 'heures' && <Hours start={start} setStart={setStart} owner={scope.owner} />}
           {tab === 'pilotage' && <Pilotage start={start} setStart={setStart} goTeam={() => setTab('equipe')} />}
           {tab === 'reglages' && <Settings />}

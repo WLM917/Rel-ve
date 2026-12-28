@@ -4,13 +4,22 @@ import { dayMonth, fmtDay, longDay, mondayOf, shortDay, today } from '@/lib/util
 import { nameKey, parsePlanning, parseTable } from '@/lib/importPlanning';
 import { RULES } from '@/lib/rules';
 import { api, useAction, WeekNav } from '../ui';
-import { Shortages } from './Effectif';
+import { focusOf, Shortages, type Focus } from './Effectif';
+import { samePoste } from '@/lib/staffing';
+export type { Focus };
 import { ABS_LABEL, rangeText } from '@/lib/absence';
 
 type Sel = { userId: string; day: string } | null;
 
-export function Planning({ start, setStart, goTeam, goEffectif }: { start: string; setStart: (s: string) => void; goTeam: () => void; goEffectif?: () => void }) {
+export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus }: {
+  start: string; setStart: (s: string) => void; goTeam: () => void; goEffectif?: () => void; focus?: Focus | null; setFocus?: (f: Focus | null) => void;
+}) {
   const [d, setD] = useState<any>(null);
+  // Seulement les personnes d'un ou plusieurs postes (choisi ici, ou en arrivant d'Effectif).
+  const [only, setOnly] = useState<{ label: string; postes: string[] } | null>(focus ? { label: focus.label, postes: focus.postes } : null);
+  const focusBox = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (focus) setOnly({ label: focus.label, postes: focus.postes }); }, [focus]);
+  useEffect(() => { if (focus && d) focusBox.current?.scrollIntoView({ block: 'start' }); }, [focus, !!d]);
   const [sel, setSel] = useState<Sel>(null);
   const [msg, setMsg] = useState('');
   const [importing, setImporting] = useState(false);
@@ -26,6 +35,10 @@ export function Planning({ start, setStart, goTeam, goEffectif }: { start: strin
   const inMission = (e: any, day: string) => e.contract !== 'interim' || (day >= e.mission_start && day <= e.mission_end);
   // Avant sa date d'embauche, une recrue n'est pas planifiable : la case dit quand elle débute.
   const before = (e: any, day: string) => !!e.hire_date && day < e.hire_date;
+  const shown = only ? d.employees.filter((e: any) => only.postes.some((p) => samePoste(p, e.poste || ''))) : d.employees;
+  const posteList = [...new Set(d.employees.map((e: any) => (e.poste || '').trim()).filter(Boolean))].sort() as string[];
+  const hot = focus && d.days.includes(focus.day) ? focus.day : null;
+  const goFocus = (f: Focus) => { if (setFocus) setFocus(f); else setOnly({ label: f.label, postes: f.postes }); };
 
   return (
     <div className="stack" style={{ gap: 18 }}>
@@ -69,9 +82,32 @@ export function Planning({ start, setStart, goTeam, goEffectif }: { start: strin
       <AbsRequests list={d.absRequests || []} reload={load} />
       {d.shortages?.length > 0 && (
         <div className="stack" style={{ gap: 6 }}>
-          <Shortages list={d.shortages} />
+          <Shortages list={d.shortages} onAdd={(day, x) => goFocus(focusOf(day, x))} />
           {goEffectif && <div className="mute small">Calculé d’après ce qui est réglé dans <button type="button" className="linkish" onClick={goEffectif}>Effectif</button>.</div>}
         </div>
+      )}
+
+      {hot && focus && (
+        <div ref={focusBox} className="card goldcard stack" role="status" style={{ gap: 8, scrollMarginTop: 12 }}>
+          <b>{focus.text || `${longDay(focus.day)} · ${focus.label}`}</b>
+          <div className="small">Touchez une case du {longDay(focus.day).toLowerCase()} (colonne entourée) pour ajouter ou retirer un horaire.{only ? ` Seules les personnes « ${only.label} » sont affichées.` : ''}</div>
+          <div className="row" style={{ gap: 8 }}>
+            {only && <button type="button" className="btn small" style={{ borderColor: 'var(--dark)', color: 'var(--dark)' }} onClick={() => setOnly(null)}>Voir tout le monde</button>}
+            {goEffectif && <button type="button" className="btn small" style={{ borderColor: 'var(--dark)', color: 'var(--dark)' }} onClick={goEffectif}>Retour à l’effectif</button>}
+            <button type="button" className="btn dark small" onClick={() => { setFocus?.(null); setOnly(null); }}>Fermer</button>
+          </div>
+        </div>
+      )}
+      {posteList.length > 1 && (
+        <label className="row" style={{ gap: 8 }}>
+          <span className="soft small">Afficher</span>
+          <select className="input" style={{ width: 'auto', minWidth: 220 }} value={only ? only.label : ''}
+            onChange={(e) => { const v = e.target.value; setOnly(!v ? null : only && v === only.label ? only : { label: v, postes: [v] }); }}>
+            <option value="">Tous les postes ({d.employees.length})</option>
+            {only && !posteList.some((p) => p === only.label) && <option value={only.label}>{only.label} ({shown.length})</option>}
+            {posteList.map((p) => <option key={p} value={p}>{p} ({d.employees.filter((e: any) => samePoste(p, e.poste || '')).length})</option>)}
+          </select>
+        </label>
       )}
 
       {d.employees.length === 0 ? (
@@ -88,7 +124,7 @@ export function Planning({ start, setStart, goTeam, goEffectif }: { start: strin
               <tr>
                 <th style={{ textAlign: 'left', paddingLeft: 16 }}>Équipe</th>
                 {d.days.map((day: string, i: number) => (
-                  <th key={day} className={day === t ? 'today' : ''}>{shortDay(day)}
+                  <th key={day} className={day === t ? 'today' : ''} style={day === hot ? { boxShadow: 'inset 0 0 0 2px var(--gold2)', borderRadius: 10, color: 'var(--gold2)' } : undefined}>{shortDay(day)}
                     {d.holidays?.[i] && <small style={{ display: 'block', color: 'var(--gold2)', fontWeight: 600 }} title={d.holidays[i]}>Férié</small>}
                     {(() => { const n = (d.shortages || []).find((x: any) => x.day === day)?.items.reduce((t: number, x: any) => t + x.gap, 0); return n ? <small style={{ display: 'block', color: 'var(--warn)', fontWeight: 600 }}>il manque {n}</small> : null; })()}
                   </th>
@@ -96,7 +132,7 @@ export function Planning({ start, setStart, goTeam, goEffectif }: { start: strin
               </tr>
             </thead>
             <tbody>
-              {d.employees.map((e: any) => (
+              {shown.map((e: any) => (
                 <tr key={e.id}>
                   <th scope="row" className="who">{e.name}<small>{e.poste || '—'}{e.contract === 'interim' ? ' · intérim' : ''}{e.minor ? ' · moins de 18 ans' : ''}</small></th>
                   {d.days.map((day: string) => {
@@ -107,7 +143,7 @@ export function Planning({ start, setStart, goTeam, goEffectif }: { start: strin
                     const ok = inMission(e, day) && !notYet;
                     const pressed = !!sel && sel.userId === e.id && sel.day === day;
                     return (
-                      <td key={day}>
+                      <td key={day} style={day === hot ? { background: '#241e12' } : undefined}>
                         <button type="button" className={`cell${ok ? '' : notYet ? ' soon' : ' off'}`} disabled={!ok} aria-pressed={pressed}
                           aria-label={notYet ? `${e.name}, ${longDay(day)} : débute le ${dayMonth(e.hire_date)}` : `${e.name}, ${longDay(day)}`} onClick={() => setSel({ userId: e.id, day })}>
                           {notYet ? <span>Débute le<small>{fmtDay(e.hire_date, { day: 'numeric', month: 'short' })}</small></span> : !ok ? <span>Hors mission</span> : list.length === 0 ? (abs ? <span className="abs" title="Absence">{abs.code}</span> : asked ? null : <span>Repos</span>) : list.map((s: any) => (

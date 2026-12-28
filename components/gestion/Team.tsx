@@ -93,6 +93,7 @@ export function Team() {
   const [fresh, setFresh] = useState('');
   const [origin, setOrigin] = useState('');
   const [teamToken, setTeamToken] = useState<string | null | undefined>(undefined);
+  const [bulk, setBulk] = useState(false);
   const a = useAction();
   const load = useCallback(async () => { const r = await api('/api/manager?view=team'); setList(r.team); setReqs(r.requests || []); if (r.me) setMe(r.me); setDirection(r.direction || []); setTeamToken(r.teamToken); }, []);
   useEffect(() => { setOrigin(window.location.origin); load().catch((e) => a.setErr(e.message)); }, [load]);
@@ -105,8 +106,12 @@ export function Team() {
     <div className="stack" style={{ gap: 18 }}>
       <div className="row between">
         <h1>Mon équipe</h1>
-        {!adding && <button className="btn gold" onClick={() => setAdding(true)}>Ajouter une personne</button>}
+        <div className="row" style={{ gap: 8 }}>
+          {me.all && list.length > 1 && !bulk && <button className="btn" onClick={() => setBulk(true)}>Changer des postes</button>}
+          {!adding && <button className="btn gold" onClick={() => setAdding(true)}>Ajouter une personne</button>}
+        </div>
       </div>
+      {bulk && <BulkPostes list={list} postes={postes} close={() => setBulk(false)} reload={load} />}
       {reqs.length > 0 && <Requests requests={reqs} team={list} reload={load} me={me} />}
       {!me.owner && <div className="card line soft small">Vous êtes manager{me.all ? '' : ` de : ${me.postes.join(', ')}`}. Vous voyez et gérez {me.all ? 'toute l’équipe' : 'les personnes de ces postes'}. Les réglages de l'établissement, l'abonnement et la nomination des managers restent au responsable.</div>}
       {me.owner && teamToken !== undefined && <TeamLink token={teamToken} origin={origin} onChange={setTeamToken} />}
@@ -353,5 +358,66 @@ function PersonForm({ ctx, initial, title, onSave, onCancel }: any) {
         <button type="button" className="btn" onClick={onCancel}>Annuler</button>
       </div>
     </form>
+  );
+}
+
+/** Changer le poste de plusieurs personnes d'un coup : on coche, on écrit le nouveau poste. */
+function BulkPostes({ list, postes, close, reload }: { list: any[]; postes: string[]; close: () => void; reload: () => Promise<void> }) {
+  // Au départ : le poste qui a le plus de monde.
+  const count = (v: string) => list.filter((p) => fold(p.poste || '') === fold(v)).length;
+  const top = [...postes].sort((x, y) => count(y) - count(x))[0] || '';
+  const [from, setFrom] = useState<string>(top);
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(list.filter((p) => fold(p.poste || '') === fold(top)).map((p) => p.id)));
+  const [poste, setPoste] = useState('');
+  const [track, setTrack] = useState(true);
+  const [done, setDone] = useState('');
+  const a = useAction();
+  const people = list.filter((p) => from === '*' || fold(p.poste || '') === fold(from));
+  const choose = (v: string) => { setFrom(v); setPicked(new Set(list.filter((p) => v === '*' || fold(p.poste || '') === fold(v)).map((p) => p.id))); };
+  const toggle = (id: string) => { const n = new Set(picked); if (n.has(id)) n.delete(id); else n.add(id); setPicked(n); };
+  const ids = people.filter((p) => picked.has(p.id)).map((p) => p.id);
+  const save = () => a.run(async () => {
+    const r = await api('/api/manager', { action: 'postes-bulk', ids, poste: poste.trim(), track });
+    setDone(`${r.changed} ${r.changed > 1 ? 'personnes passent' : 'personne passe'} au poste « ${r.poste} ».${r.housekeeping ? ` Calcul des chambres : ${r.housekeeping}.` : ''}`);
+    setPoste('');
+    await reload();
+  });
+  return (
+    <div className="card stack" style={{ gap: 12 }}>
+      <div className="row between"><h3>Changer le poste de plusieurs personnes</h3><button type="button" className="btn small" onClick={close}>Fermer</button></div>
+      {done && <div className="note" role="status">{done}</div>}
+      <label className="field">Poste actuel
+        <select className="input" value={from} onChange={(e) => choose(e.target.value)}>
+          {postes.map((p) => <option key={p} value={p}>{p} ({count(p)})</option>)}
+          <option value="*">Tout le monde ({list.length})</option>
+        </select>
+      </label>
+      <div className="row" style={{ gap: 8 }}>
+        <button type="button" className="btn small" onClick={() => setPicked(new Set([...picked, ...people.map((p) => p.id)]))}>Tout cocher</button>
+        <button type="button" className="btn small" onClick={() => setPicked(new Set([...picked].filter((id) => !people.some((p) => p.id === id))))}>Tout décocher</button>
+        <span className="mute small">{ids.length} cochée{ids.length > 1 ? 's' : ''} sur {people.length}</span>
+      </div>
+      <div className="stack" style={{ gap: 2, maxHeight: 320, overflowY: 'auto', border: '1px solid var(--line)', borderRadius: 12, padding: 8 }}>
+        {people.map((p) => (
+          <label key={p.id} className="row" style={{ gap: 10, minHeight: 40 }}>
+            <input type="checkbox" checked={picked.has(p.id)} onChange={() => toggle(p.id)} style={{ width: 20, height: 20 }} />
+            <span>{p.name} <span className="mute small">· {p.poste || 'poste non indiqué'}</span></span>
+          </label>
+        ))}
+        {!people.length && <div className="mute small">Personne à ce poste.</div>}
+      </div>
+      <label className="field">Nouveau poste
+        <input className="input" list="bulk-postes" value={poste} maxLength={40} placeholder="Ex. Femme de chambre" onChange={(e) => setPoste(e.target.value)} />
+      </label>
+      <datalist id="bulk-postes">{[...new Set([...postes, 'Femme de chambre', 'Valet de chambre', 'Gouvernante'])].map((p) => <option key={p} value={p} />)}</datalist>
+      <label className="row" style={{ gap: 10, flexWrap: 'nowrap', alignItems: 'flex-start' }}>
+        <input type="checkbox" checked={track} onChange={(e) => setTrack(e.target.checked)} style={{ width: 20, height: 20, flexShrink: 0 }} />
+        <span className="small">Même métier, nouveau nom : elles restent suivies comme avant (calcul des chambres, manager de leur poste). Décochez si elles changent de métier, par exemple une femme de chambre qui devient gouvernante.</span>
+      </label>
+      <div className="err" role="alert">{a.err}</div>
+      <button type="button" className="btn gold" disabled={a.busy || !ids.length || !poste.trim()} onClick={save}>
+        {ids.length ? `Passer ${ids.length} ${ids.length > 1 ? 'personnes' : 'personne'} en « ${poste.trim() || '…'} »` : 'Cochez des personnes'}
+      </button>
+    </div>
   );
 }

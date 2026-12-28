@@ -15,7 +15,7 @@ export default async function Page() {
   const owner = u.role === 'manager';
   const org0 = await one<{ housekeeping_poste: string; kind: string; floor_postes: string; kitchen_postes: string }>(
     'select housekeeping_poste, kind, floor_postes, kitchen_postes from orgs where id = $1', [u.org_id]);
-  const effPostes = activityOf(org0?.kind).mode === 'rooms' ? [org0?.housekeeping_poste] : [...splitPostes(org0?.floor_postes), ...splitPostes(org0?.kitchen_postes)];
+  const effPostes = activityOf(org0?.kind).mode === 'rooms' ? splitPostes(org0?.housekeeping_poste) : [...splitPostes(org0?.floor_postes), ...splitPostes(org0?.kitchen_postes)];
   const postes = owner ? [] : u.lead_postes || [];
   const scope = {
     owner, name: u.name,

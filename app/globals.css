@@ -178,3 +178,7 @@ label.field { display: flex; flex-direction: column; gap: 5px; font-size: 15px; 
 /* Absence demandée, pas encore acceptée : en pointillés. Et l'étiquette d'une absence dans une phrase. */
 .cell .abs.asked { box-shadow: none; border: 1px dashed #a9cdf5aa; font-weight: 600; margin-top: 3px; }
 .abs-tag { display: inline-block; border-radius: 9px; padding: 2px 8px; font-size: 13px; font-weight: 700; color: #a9cdf5; box-shadow: 0 0 0 1px #a9cdf566; }
+
+/* Un chiffre qu'on touche pour ouvrir le planning (récapitulatif d'Effectif). */
+.count { min-width: 44px; min-height: 36px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--line2); background: transparent; color: inherit; font-weight: 700; font-size: 16px; cursor: pointer; }
+.count:hover { border-color: var(--gold2); }
