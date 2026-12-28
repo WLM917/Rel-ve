@@ -22,7 +22,7 @@ export function Gestion({ orgName, demo, scope }: { orgName: string; demo?: Demo
   const [tab, setTabState] = useState<Tab>('planning');
   const [start, setStart] = useState(mondayOf(today()));
   const unread = useUnread();
-  const pending = usePending();
+  const { team: pending, absences: absAsked } = usePending();
   useEffect(() => {
     const read = () => {
       const h = window.location.hash.slice(1) as Tab;
@@ -40,7 +40,7 @@ export function Gestion({ orgName, demo, scope }: { orgName: string; demo?: Demo
           <div className="row" style={{ gap: '10px 24px' }}>
             <span className="brand"><Bell dark />Relève</span>
             <nav className="tabs" aria-label="Espace responsable">
-              {tabs.map(([k, l]) => <button key={k} type="button" className="tab" aria-pressed={tab === k} onClick={() => setTab(k)}>{l}{k === 'messages' && unread > 0 && tab !== 'messages' ? <span className="pill" style={DOT}>{unread}</span> : null}{k === 'equipe' && pending > 0 ? <span className="pill" style={DOT} aria-label={`${pending} demande(s) en attente`}>{pending}</span> : null}</button>)}
+              {tabs.map(([k, l]) => <button key={k} type="button" className="tab" aria-pressed={tab === k} onClick={() => setTab(k)}>{l}{k === 'messages' && unread > 0 && tab !== 'messages' ? <span className="pill" style={DOT}>{unread}</span> : null}{k === 'equipe' && pending > 0 ? <span className="pill" style={DOT} aria-label={`${pending} demande(s) en attente`}>{pending}</span> : null}{k === 'planning' && absAsked > 0 ? <span className="pill" style={DOT} aria-label={`${absAsked} demande(s) d'absence en attente`}>{absAsked}</span> : null}</button>)}
             </nav>
           </div>
           {scope.owner ? <span className="small" style={{ textAlign: 'right' }}><b>{orgName}</b><br />Direction · {scope.name}</span> : (

@@ -2,7 +2,8 @@
 import { CounterCard } from './Counter';
 import { splitText } from '@/lib/rules';
 import { useCallback, useEffect, useState } from 'react';
-import { balance, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today, TONE } from '@/lib/util';
+import { balance, cap, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today, TONE } from '@/lib/util';
+import { ABSENCES, rangeText } from '@/lib/absence';
 import { api, Bell, logout, useAction, WeekNav } from './ui';
 import { DemoBarEmployee } from './Demo';
 import { MonDossier } from './MonDossier';
@@ -114,7 +115,7 @@ function Accueil({ me, goPlanning, goProfil, goHeures }: any) {
         <div className="mute small">Aujourd'hui</div>
         {d.todays.length ? d.todays.map((s: any, i: number) => (
           <div key={i} className="row between"><b>{s.label || 'Service'}</b><span style={{ font: '400 24px var(--title)' }}>{s.start} – {s.end}</span></div>
-        )) : <b>Repos</b>}
+        )) : d.absence ? <b><span className="abs-tag">{d.absence}</span></b> : <b>Repos</b>}
         {ongoing && <div className="note small">En service depuis {ongoing.start}{ongoing.pauseMin ? `, ${ongoing.pauseMin} min de pause` : ''}</div>}
       </div>
       <button className="card row between" onClick={goPlanning} style={{ border: 0, color: 'inherit', textAlign: 'left' }}>
@@ -136,7 +137,8 @@ function Accueil({ me, goPlanning, goProfil, goHeures }: any) {
 function PlanningEmp({ me, start, setStart }: any) {
   const [d, setD] = useState<any>(null);
   const a = useAction();
-  useEffect(() => { setD(null); api(`/api/employee?view=week&start=${start}`).then(setD).catch((e) => a.setErr(e.message)); }, [start]);
+  const load = useCallback(async () => setD(await api(`/api/employee?view=week&start=${start}`)), [start]);
+  useEffect(() => { setD(null); load().catch((e) => a.setErr(e.message)); }, [load]);
   const t = today();
   const min = me.missionStart ? mondayOf(me.missionStart) : undefined;
   const max = me.missionEnd ? mondayOf(me.missionEnd) : undefined;
@@ -147,15 +149,18 @@ function PlanningEmp({ me, start, setStart }: any) {
       {!d ? <p className="mute">{a.err || 'Chargement…'}</p> : (
         <div>
           {d.days.map((day: string) => {
-            const list = d.shifts.filter((s: any) => s.day === day);
+            const abs = d.absences.find((x: any) => x.day === day);
+            const list = abs ? [] : d.shifts.filter((s: any) => s.day === day);
+            const asked = !abs && d.requests.find((r: any) => r.status === 'pending' && r.day_from <= day && r.day_to >= day);
             const out = me.missionEnd && (day > me.missionEnd || day < me.missionStart);
             return (
               <div className="day" key={day}>
                 <div className={`date${day === t ? ' now' : ''}`}><span>{fmtDay(day, { weekday: 'short' })}</span><b>{Number(day.slice(8))}</b></div>
                 <div className="stack" style={{ gap: 2 }}>
-                  {list.length ? list.map((s: any) => (
+                  {abs ? <span><span className="abs-tag">{abs.label}</span></span> : list.length ? list.map((s: any) => (
                     <div key={s.id} className="row between"><b>{s.start} – {s.end}</b><span className="mute small">{s.label}</span></div>
                   )) : <span className="mute">{out ? 'Hors mission' : 'Repos'}</span>}
+                  {asked && <span className="small" style={{ color: 'var(--gold2)' }}>{asked.label} demandé · en attente</span>}
                   {day === me.missionEnd && <span className="note small">Dernier jour de mission</span>}
                 </div>
               </div>
@@ -164,7 +169,92 @@ function PlanningEmp({ me, start, setStart }: any) {
         </div>
       )}
       <div className="mute small">Vous voyez la dernière version publiée par votre responsable.</div>
+      {d && <AbsenceAsk onSent={load} />}
+      {d && <MyRequests list={d.requests} reload={load} />}
     </>
+  );
+}
+
+/** Demander une absence à son responsable : mêmes types que dans le planning du responsable. */
+function AbsenceAsk({ onSent }: { onSent: () => Promise<void> }) {
+  const [open, setOpen] = useState(false);
+  const [code, setCode] = useState('CP');
+  const [other, setOther] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [note, setNote] = useState('');
+  const [done, setDone] = useState('');
+  const a = useAction();
+  const send = () => a.run(async () => {
+    await api('/api/employee', { action: 'absence-request', code: code === 'AUTRE' ? other : code, from, to: to || from, note });
+    setOpen(false); setFrom(''); setTo(''); setNote(''); setOther('');
+    setDone('Demande envoyée à votre responsable. Vous serez prévenu de sa réponse.');
+    await onSent();
+  });
+  if (!open) return (
+    <div className="stack" style={{ gap: 8 }}>
+      {done && <div className="note" role="status">{done}</div>}
+      <button type="button" className="btn gold block" onClick={() => { setOpen(true); setDone(''); }}>Demander une absence</button>
+    </div>
+  );
+  return (
+    <div className="card stack">
+      <h3>Demander une absence</h3>
+      <div className="chips" role="group" aria-label="Type d'absence">
+        {ABSENCES.map(([c, l]) => <button key={c} type="button" className="chip" aria-pressed={code === c} onClick={() => setCode(c)}>{l}</button>)}
+        <button type="button" className="chip" aria-pressed={code === 'AUTRE'} onClick={() => setCode('AUTRE')}>Autre code</button>
+      </div>
+      {code === 'AUTRE' && (
+        <input className="input" aria-label="Code d'absence" placeholder="Code donné par votre responsable (ex. ABS)" maxLength={12} value={other}
+          onChange={(e) => setOther(e.target.value.replace(/[^\p{L}]/gu, ''))} />
+      )}
+      <div className="row" style={{ gap: 8 }}>
+        <label className="field" style={{ flex: '1 1 140px' }}>Premier jour
+          <input className="input" type="date" value={from} onChange={(e) => { setFrom(e.target.value); if (!to || to < e.target.value) setTo(e.target.value); }} />
+        </label>
+        <label className="field" style={{ flex: '1 1 140px' }}>Dernier jour
+          <input className="input" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
+        </label>
+      </div>
+      {from && to >= from && <div className="soft small">{cap(rangeText(from, to))}.</div>}
+      {code === 'AM' && <div className="soft small">Votre arrêt de travail est aussi à envoyer à l’Assurance maladie sous 48 heures, et à votre employeur, en général dans le même délai.</div>}
+      <label className="field">Un mot pour votre responsable (facultatif)
+        <textarea className="input" rows={2} maxLength={300} value={note} onChange={(e) => setNote(e.target.value)} />
+      </label>
+      <div className="row" style={{ gap: 8 }}>
+        <button type="button" className="btn gold" disabled={a.busy || !from || (code === 'AUTRE' && !other)} onClick={send}>Envoyer la demande</button>
+        <button type="button" className="btn" onClick={() => setOpen(false)}>Annuler</button>
+      </div>
+      <div className="err" role="alert">{a.err}</div>
+    </div>
+  );
+}
+
+const ASK_STATE: Record<string, [string, string]> = { pending: ['En attente', 'var(--gold2)'], approved: ['Acceptée', 'var(--ok)'], refused: ['Refusée', 'var(--warn)'] };
+
+/** Ses demandes : en attente (on peut les annuler), et les réponses du dernier mois. */
+function MyRequests({ list, reload }: { list: any[]; reload: () => Promise<void> }) {
+  const a = useAction();
+  if (!list?.length) return null;
+  return (
+    <div className="card stack" style={{ gap: 10 }}>
+      <h3>Mes demandes</h3>
+      {list.map((r: any) => {
+        const [state, color] = ASK_STATE[r.status] || [r.status, 'inherit'];
+        return (
+          <div key={r.id} className="stack" style={{ gap: 4, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
+            <div className="row between"><b>{r.label}</b><span className="small" style={{ color, fontWeight: 700 }}>{state}</span></div>
+            <div className="soft small">{cap(rangeText(r.day_from, r.day_to))}</div>
+            {r.answer && <div className="small">Réponse : « {r.answer} »</div>}
+            {r.status === 'pending' && (
+              <div><button type="button" className="btn small" disabled={a.busy}
+                onClick={() => a.run(async () => { await api('/api/employee', { action: 'absence-cancel', id: r.id }); await reload(); })}>Annuler la demande</button></div>
+            )}
+          </div>
+        );
+      })}
+      <div className="err" role="alert">{a.err}</div>
+    </div>
   );
 }
 

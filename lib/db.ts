@@ -125,6 +125,23 @@ create table if not exists absences (
   code text not null,
   primary key (user_id, day)
 );
+-- Demandes d'absence faites par l'employé dans son appli : en attente, acceptées (marquées au planning), refusées ou annulées.
+create table if not exists absence_requests (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  code text not null,
+  day_from date not null,
+  day_to date not null,
+  note text not null default '',
+  status text not null default 'pending',
+  answer text not null default '',
+  decided_by uuid references users(id) on delete set null,
+  decided_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists absence_requests_org on absence_requests(org_id, status, day_from);
+create index if not exists absence_requests_user on absence_requests(user_id, day_to);
 create index if not exists absences_org_day on absences(org_id, day);
 -- Lectures de photos et de PDF (chiffres d'une autre appli) : limitées chaque jour par établissement.
 create table if not exists read_hits (org_id uuid not null references orgs(id) on delete cascade, at timestamptz not null default now());

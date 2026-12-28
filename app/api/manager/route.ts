@@ -11,8 +11,9 @@ import { cleanPlace, placeFromText } from '@/lib/address';
 import { planById } from '@/lib/plans';
 import { covers, defaultServices, MAX_SERVICES, samePoste, servicesFrom, sortPostes, type Service } from '@/lib/staffing';
 import { sendPush } from '@/lib/push';
+import { absLabel, dayCount, daysBetween, rangeText } from '@/lib/absence';
 import {
-  addDays, contractMinutes, dayMonth, DEFAULT_PRESETS, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
+  addDays, cap, contractMinutes, dayMonth, DEFAULT_PRESETS, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
 } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
@@ -130,7 +131,19 @@ async function weekView(c: Ctx, start: string) {
     absences: absRows.filter((r) => mine.has(r.user_id)),
     canImport: c.all,
     shortages: shortagesOf((await demandOf(c, start)).staffing),
+    absRequests: await absRequestsOf(c),
   };
+}
+
+// Les demandes d'absence en attente des personnes qu'on gère (sa propre demande va à la direction).
+async function absRequestsOf(c: Ctx) {
+  const rows = await q<any>(
+    `select r.id, r.user_id, r.code, r.day_from, r.day_to, r.note, r.created_at, u.name, u.poste, u.is_lead,
+            (select count(*)::int from shifts s where s.user_id = r.user_id and s.day between r.day_from and r.day_to and s.d_on) as planned
+       from absence_requests r join users u on u.id = r.user_id
+      where r.org_id = $1 and r.status = 'pending' and u.active order by r.day_from, r.created_at`, [c.org]);
+  return rows.filter((r) => sees(c, { id: r.user_id, poste: r.poste }) && (c.owner || (r.user_id !== c.u.id && !r.is_lead)))
+    .map((r) => ({ id: r.id, userId: r.user_id, name: r.name, poste: r.poste, code: r.code, label: absLabel(r.code), from: r.day_from, to: r.day_to, days: dayCount(r.day_from, r.day_to), note: r.note, planned: r.planned, createdAt: r.created_at }));
 }
 
 /** Minutes publiées par personne sur les 11 semaines précédentes (pour la moyenne sur 12 semaines). */
@@ -323,6 +336,8 @@ async function demandOf(c: Ctx, start: string) {
 
 /** Les manques de la semaine, jour par jour : ce qui s'affiche dans Effectif et sous chaque jour du planning. */
 function shortagesOf(st: Awaited<ReturnType<typeof staffingView>>) {
+  // Une semaine où personne n'est encore au planning : rien à signaler, le planning n'est pas commencé.
+  if (!st.days.some((d) => d.services.some((v) => v.staff > 0))) return [];
   return st.days.map((d) => ({
     day: d.day,
     items: d.services.flatMap((v) => v.rows.filter((r) => r.gap > 0)
@@ -483,7 +498,7 @@ export const GET = guard(async (req) => {
     });
     case 'pending': {
       const fresh = (await q<any>("select id, poste from users where org_id = $1 and role = 'employee' and active and not checked", [c.org])).filter((r) => sees(c, r)).length;
-      return ok({ pending: (await requests(c.org)).length + fresh });
+      return ok({ pending: (await requests(c.org)).length + fresh, absences: (await absRequestsOf(c)).length });
     }
     case 'effectif': return ok(await effectifView(c, start));
     case 'hours': return ok(await hoursView(c, start));
@@ -593,6 +608,8 @@ export const POST = guard(async (req) => {
         const before = (await db.query('select 1 from notifications where org_id = $1 and week_start = $2 limit 1', [org, start])).rows.length > 0
           || rows.some((r) => r.p_on);
         const users = [...new Set(rows.map((r) => r.user_id))];
+        const absOn = new Map((await db.query<{ user_id: string; day: string; code: string }>(
+          'select user_id, day, code from absences where org_id = $1 and day between $2 and $3', [org, start, end])).rows.map((x) => [`${x.user_id}|${x.day}`, absLabel(x.code)]));
         const fmt = (list: Shift[], pre: 'd' | 'p') =>
           list.filter((r) => r[`${pre}_on`]).map((r) => `${r[`${pre}_start`]}–${r[`${pre}_end`]}`).sort();
         const notes: { userId: string; title: string; body: string }[] = [];
@@ -602,7 +619,7 @@ export const POST = guard(async (req) => {
           for (const day of weekDays(start)) {
             const d = mine.filter((r) => r.day === day);
             const a = fmt(d, 'd'), p = fmt(d, 'p');
-            if (a.join() !== p.join()) lines.push(`${shortDay(day)} : ${a.join(', ') || 'repos'}${before ? ` (avant : ${p.join(', ') || 'repos'})` : ''}`);
+            if (a.join() !== p.join()) lines.push(`${shortDay(day)} : ${a.join(', ') || absOn.get(`${userId}|${day}`) || 'repos'}${before ? ` (avant : ${p.join(', ') || 'repos'})` : ''}`);
           }
           if (!lines.length) continue;
           notes.push(before
@@ -916,6 +933,39 @@ export const POST = guard(async (req) => {
                        on conflict (user_id, day) do update set code = excluded.code`, [org, e.id, b.day, code]);
       });
       return ok();
+    }
+
+    case 'absence-decide': {
+      // Répondre à une demande d'absence. Acceptée : chaque jour est marqué au planning, ses horaires de ces jours-là sont retirés.
+      const r = await one<any>('select * from absence_requests where id::text = $1 and org_id = $2', [String(b.id || ''), org]);
+      if (!r) throw new UserError('Demande introuvable.');
+      if (r.status === 'cancelled') throw new UserError('La personne a annulé sa demande.');
+      if (r.status !== 'pending') throw new UserError('Cette demande a déjà reçu une réponse.');
+      const e = await employeeOf(c, r.user_id);
+      if (e.id === c.u.id) throw new UserError('Votre propre demande est validée par la direction.');
+      notOtherLead(c, e);
+      const approve = b.approve === true;
+      const answer = str(b.answer, 300);
+      const days = daysBetween(r.day_from, r.day_to);
+      const label = absLabel(r.code);
+      const title = approve ? `${label} : demande acceptée` : `${label} : demande refusée`;
+      const body = `${cap(rangeText(r.day_from, r.day_to))}.${answer ? `\n${answer}` : ''}`;
+      const removed = await tx(async (k) => {
+        const upd = await k.query(`update absence_requests set status = $1, answer = $2, decided_by = $3, decided_at = now() where id = $4 and status = 'pending'`,
+          [approve ? 'approved' : 'refused', answer, c.u.id, r.id]);
+        if (!upd.rowCount) throw new UserError('Cette demande a déjà reçu une réponse.');
+        let n = 0;
+        if (approve) {
+          n += (await k.query('delete from shifts where user_id = $1 and day = any($2::date[]) and not p_on', [e.id, days])).rowCount || 0;
+          n += (await k.query('update shifts set d_on = false, updated_at = now() where user_id = $1 and day = any($2::date[]) and p_on and d_on', [e.id, days])).rowCount || 0;
+          await k.query(`insert into absences(org_id, user_id, day, code) select $1, $2, d, $3 from unnest($4::date[]) as d
+                         on conflict (user_id, day) do update set code = excluded.code`, [org, e.id, r.code, days]);
+        }
+        await k.query('insert into notifications(org_id, user_id, week_start, title, body) values ($1, $2, null, $3, $4)', [org, e.id, title, body]);
+        return n;
+      });
+      await sendPush([e.id], { title, body, url: '/espace#planning' }, originOf(req)).catch(() => 0);
+      return ok({ approved: approve, days: days.length, removed });
     }
 
     case 'import-planning': {

@@ -14,6 +14,8 @@ type Cfg = {
   services?: { id: string; label: string; start: string; end: string }[];
   mins?: { poste: string; service: string; n: number }[];
   newcomer: { name: string; inDays: number | 'next-monday' };
+  // Une demande d'absence envoyée depuis l'appli, en attente de réponse (jours comptés à partir du lundi suivant).
+  askAbsence?: { who: string; code: string; from: number; days: number; note: string };
   lastWeek: Record<string, string>; seen: string[]; leads: Record<string, string[]>; cost: Record<string, number>;
   partTime: Record<string, number>; minor?: string; ca: number[]; ratio: number;
   occupancy: (c: any, org: string, mon: string) => Promise<void>;
@@ -44,6 +46,7 @@ const HOTEL: Cfg = {
   shifts: { M: ['Matin', '07:00', '14:30'], S: ['Soir', '14:30', '22:00'], N: ['Nuit', '22:00', '05:30'], J: ['Journée', '10:00', '18:00'] },
   lastWeek: {},
   newcomer: { name: 'Nora Petit', inDays: 'next-monday' },
+  askAbsence: { who: 'Chloé Martin', code: 'CP', from: 0, days: 3, note: 'Mariage de ma sœur à Lyon.' },
   // La réception est toujours tenue : au moins une personne à chaque service.
   mins: [{ poste: 'Réception', service: 'matin', n: 1 }, { poste: 'Réception', service: 'soir', n: 1 }, { poste: 'Réception', service: 'nuit', n: 1 }],
   seen: ['Hugo Perrin', 'Chloé Martin', 'Mehdi Saïdi', 'Awa Diallo', 'Thomas Girard'],
@@ -100,6 +103,7 @@ const RESTAURANT: Cfg = {
   mins: [{ poste: 'Manager', service: 'midi', n: 1 }, { poste: 'Manager', service: 'soir', n: 1 }],
   lastWeek: {},
   newcomer: { name: 'Sarah Lopez', inDays: 'next-monday' },
+  askAbsence: { who: 'Hugo Perrin', code: 'RTT', from: 5, days: 1, note: '' },
   seen: ['Nadia Belkacem', 'Marc Lefèvre', 'Julien Roche', 'Hugo Perrin', 'Thomas Girard', 'Mamadou Sy', 'Chloé Martin', 'Kévin Moreau'],
   leads: { 'Nadia Belkacem': ['Serveur', 'Runner', 'Bar'], 'Marc Lefèvre': ['Serveur', 'Runner', 'Bar'], 'Julien Roche': ['Cuisinier', 'Plongeur'] },
   cost: {
@@ -257,6 +261,12 @@ export async function createDemo(kind: DemoKind = 'hotel') {
     await c.query(
       `insert into notifications(org_id, user_id, week_start, title, body) values ($1, $2, null, 'Un contrat attend votre signature', $3)`,
       [org, ids['Inès Morel'], `${contractTitle('cdi', 'Inès Morel')}. Ouvrez « Mon dossier » dans l'appli pour le lire et le signer.`]);
+
+    if (cfg.askAbsence) {
+      const x = cfg.askAbsence, from = addDays(mon, 7 + x.from);
+      await c.query(`insert into absence_requests(org_id, user_id, code, day_from, day_to, note, created_at) values ($1, $2, $3, $4, $5, $6, now() - interval '3 hours')`,
+        [org, ids[x.who], x.code, from, addDays(from, x.days - 1), x.note]);
+    }
 
     // Messagerie : quelques discussions déjà commencées.
     await ensureDefaults(org, c);

@@ -174,3 +174,7 @@ label.field { display: flex; flex-direction: column; gap: 5px; font-size: 15px; 
 
 /* Un bouton qui se lit comme un lien, au milieu d'une phrase. */
 .linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--gold2); text-decoration: underline; cursor: pointer; }
+
+/* Absence demandée, pas encore acceptée : en pointillés. Et l'étiquette d'une absence dans une phrase. */
+.cell .abs.asked { box-shadow: none; border: 1px dashed #a9cdf5aa; font-weight: 600; margin-top: 3px; }
+.abs-tag { display: inline-block; border-radius: 9px; padding: 2px 8px; font-size: 13px; font-weight: 700; color: #a9cdf5; box-shadow: 0 0 0 1px #a9cdf566; }

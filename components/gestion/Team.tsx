@@ -8,11 +8,12 @@ import { Dossier } from './Dossier';
 const POSTES = ['Salle', 'Runner', 'Bar', 'Cuisine', 'Plonge', 'Réception', 'Étages', 'Restaurant', 'Vente', 'Maintenance'];
 const blank = { name: '', poste: '', contract: 'salarie', missionStart: today(), missionEnd: '', weeklyHours: 35 };
 
+/** Ce qui attend une réponse : les demandes pour rejoindre l'équipe (onglet Équipe) et les demandes d'absence (onglet Planning). */
 export function usePending() {
-  const [n, setN] = useState(0);
+  const [n, setN] = useState({ team: 0, absences: 0 });
   useEffect(() => {
     let live = true;
-    const tick = () => api('/api/manager?view=pending').then((r) => { if (live) setN(r.pending); }).catch(() => {});
+    const tick = () => api('/api/manager?view=pending').then((r) => { if (live) setN({ team: r.pending, absences: r.absences || 0 }); }).catch(() => {});
     tick();
     const t = setInterval(tick, 30000);
     const again = () => tick();

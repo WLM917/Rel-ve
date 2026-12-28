@@ -5,6 +5,7 @@ import { nameKey, parsePlanning, parseTable } from '@/lib/importPlanning';
 import { RULES } from '@/lib/rules';
 import { api, useAction, WeekNav } from '../ui';
 import { Shortages } from './Effectif';
+import { ABS_LABEL, rangeText } from '@/lib/absence';
 
 type Sel = { userId: string; day: string } | null;
 
@@ -65,6 +66,7 @@ export function Planning({ start, setStart, goTeam, goEffectif }: { start: strin
       {d.seen.unseen.length > 0 && <div className="mute small">Pas encore vu : {d.seen.unseen.join(', ')}</div>}
       {d.holidays?.some(Boolean) && <div className="mute small">Jour férié cette semaine : {d.days.map((day: string, i: number) => d.holidays[i] ? `${d.holidays[i]} (${longDay(day)})` : null).filter(Boolean).join(', ')}.</div>}
       {d.alerts?.length > 0 && <LawAlerts list={d.alerts} convention={d.convention} />}
+      <AbsRequests list={d.absRequests || []} reload={load} />
       {d.shortages?.length > 0 && (
         <div className="stack" style={{ gap: 6 }}>
           <Shortages list={d.shortages} />
@@ -100,6 +102,7 @@ export function Planning({ start, setStart, goTeam, goEffectif }: { start: strin
                   {d.days.map((day: string) => {
                     const list = d.shifts.filter((s: any) => s.user_id === e.id && s.day === day);
                     const abs = (d.absences || []).find((x: any) => x.user_id === e.id && x.day === day);
+                    const asked = !abs && (d.absRequests || []).find((r: any) => r.userId === e.id && r.from <= day && r.to >= day);
                     const notYet = before(e, day) && list.length === 0;
                     const ok = inMission(e, day) && !notYet;
                     const pressed = !!sel && sel.userId === e.id && sel.day === day;
@@ -107,11 +110,12 @@ export function Planning({ start, setStart, goTeam, goEffectif }: { start: strin
                       <td key={day}>
                         <button type="button" className={`cell${ok ? '' : notYet ? ' soon' : ' off'}`} disabled={!ok} aria-pressed={pressed}
                           aria-label={notYet ? `${e.name}, ${longDay(day)} : débute le ${dayMonth(e.hire_date)}` : `${e.name}, ${longDay(day)}`} onClick={() => setSel({ userId: e.id, day })}>
-                          {notYet ? <span>Débute le<small>{fmtDay(e.hire_date, { day: 'numeric', month: 'short' })}</small></span> : !ok ? <span>Hors mission</span> : list.length === 0 ? (abs ? <span className="abs" title="Absence">{abs.code}</span> : <span>Repos</span>) : list.map((s: any) => (
+                          {notYet ? <span>Débute le<small>{fmtDay(e.hire_date, { day: 'numeric', month: 'short' })}</small></span> : !ok ? <span>Hors mission</span> : list.length === 0 ? (abs ? <span className="abs" title="Absence">{abs.code}</span> : asked ? null : <span>Repos</span>) : list.map((s: any) => (
                             s.d_on
                               ? <span key={s.id} className={`s${s.dirty ? ' dirty' : ''}`}>{s.d_label || 'Service'}<small>{s.d_start} – {s.d_end}</small></span>
                               : <span key={s.id} className="s gone">Retiré<small>{s.p_start} – {s.p_end}</small></span>
                           ))}
+                          {ok && asked && <span className="abs asked" title={`Demande de ${asked.label.toLowerCase()} en attente`}>{asked.code} ?</span>}
                         </button>
                       </td>
                     );
@@ -196,7 +200,7 @@ function Editor({ emp, day, presets, notYet, absence, shifts, reload, close }: a
                 ))}
               </div>
               <div className="row" style={{ gap: 8 }}>
-                <input className="input" style={{ width: 160 }} aria-label="Autre code d’absence" placeholder="Autre code (ex. RTT)" value={otherCode} maxLength={12} onChange={(e) => setOtherCode(e.target.value.replace(/[^\p{L}]/gu, ''))} />
+                <input className="input" style={{ width: 160 }} aria-label="Autre code d’absence" placeholder="Autre code (ex. ABS)" value={otherCode} maxLength={12} onChange={(e) => setOtherCode(e.target.value.replace(/[^\p{L}]/gu, ''))} />
                 <button className="btn small" disabled={a.busy || !otherCode} onClick={() => setAbs(otherCode)}>Marquer</button>
               </div>
             </div>
@@ -214,7 +218,7 @@ function Editor({ emp, day, presets, notYet, absence, shifts, reload, close }: a
   );
 }
 
-const ABS_LABEL: Record<string, string> = { CP: 'Congés payés', CSS: 'Congé sans solde', AM: 'Arrêt maladie', RTT: 'RTT', FORMATION: 'Formation' };
+
 
 /** Importer un planning tenu dans Excel ou Google Sheets : une ligne par personne, une colonne par jour. */
 function ImportPanel({ close, done }: any) {
@@ -340,6 +344,46 @@ export function AlertLine({ x }: { x: any }) {
           <b>{r.title}</b> — {r.short} {r.explain}<br /><span className="mute">Exemple : {r.example}</span> <a href={`/regles#${x.rule}`} target="_blank" rel="noopener">En savoir plus</a>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Les demandes d'absence envoyées depuis l'appli des employés : accepter les marque au planning, refuser prévient la personne. */
+function AbsRequests({ list, reload }: { list: any[]; reload: () => Promise<void> }) {
+  const a = useAction();
+  const [answer, setAnswer] = useState<Record<string, string>>({});
+  const [done, setDone] = useState('');
+  const decide = (r: any, approve: boolean) => a.run(async () => {
+    const res = await api('/api/manager', { action: 'absence-decide', id: r.id, approve, answer: answer[r.id] || '' });
+    const who = r.name.split(' ')[0];
+    setDone(approve
+      ? `Demande de ${who} acceptée : « ${r.label} » est marqué au planning sur ${res.days} jour${res.days > 1 ? 's' : ''}${res.removed ? `, ${res.removed} horaire${res.removed > 1 ? 's' : ''} retiré${res.removed > 1 ? 's' : ''} (à publier)` : ''}. La personne est prévenue.`
+      : `Demande de ${who} refusée. La personne est prévenue.`);
+    await reload();
+    window.dispatchEvent(new Event('releve:requests'));
+  });
+  if (!list.length) return done ? <div role="status" className="note">{done}</div> : null;
+  return (
+    <div className="card line stack" style={{ gap: 12, borderColor: 'var(--gold2)' }}>
+      <h3>Demandes d’absence ({list.length})</h3>
+      {done && <div role="status" className="note small">{done}</div>}
+      {list.map((r: any) => (
+        <div key={r.id} className="stack" style={{ gap: 6, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
+          <div><b>{r.name}</b> <span className="mute small">· {r.poste || '—'}</span></div>
+          <div>
+            <span className="abs-tag">{r.label}</span> {rangeText(r.from, r.to)} · {r.days} jour{r.days > 1 ? 's' : ''}
+          </div>
+          {r.note && <div className="soft small">« {r.note} »</div>}
+          {r.planned > 0 && <div className="small" style={{ color: 'var(--warn)' }}>{r.planned} horaire{r.planned > 1 ? 's' : ''} prévu{r.planned > 1 ? 's' : ''} ces jours-là : si vous acceptez, {r.planned > 1 ? 'ils seront retirés' : 'il sera retiré'} (à publier ensuite).</div>}
+          <input className="input" aria-label={`Réponse à ${r.name}`} placeholder="Un mot pour la personne (facultatif)" maxLength={300}
+            value={answer[r.id] || ''} onChange={(e) => setAnswer({ ...answer, [r.id]: e.target.value })} />
+          <div className="row" style={{ gap: 8 }}>
+            <button type="button" className="btn gold" disabled={a.busy} onClick={() => decide(r, true)}>Accepter</button>
+            <button type="button" className="btn danger" disabled={a.busy} onClick={() => decide(r, false)}>Refuser</button>
+          </div>
+        </div>
+      ))}
+      <div className="err" role="alert">{a.err}</div>
     </div>
   );
 }
