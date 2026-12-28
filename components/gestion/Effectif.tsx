@@ -697,7 +697,7 @@ function NeedsGrid({ services, postes, needs, day, plannedDay, goPlanning, canTo
                         <button type="button" className="btn small" aria-label={`Un ${p} de plus au service ${v.label}`} onClick={() => set(v.id, p, n + 1)} style={{ minWidth: 40, padding: 0 }}>+</button>
                       </div>
                       {pl != null && (n > 0 || pl > 0) && (
-                        <div className="small" style={{ marginTop: 4, color: pl < n ? 'var(--warn)' : 'var(--mute)' }}>{pl} prévu{pl > 1 ? 's' : ''}{pl < n ? ` · il en manque ${n - pl}` : pl > n ? ` · ${pl - n} en plus` : ''}</div>
+                        <div className="small" style={{ marginTop: 4, color: pl === n ? 'var(--mute)' : 'var(--gold2)' }}>{pl} prévu{pl > 1 ? 's' : ''}{n > pl ? ` · ${n - pl} en plus` : n < pl ? ` · ${pl - n} en moins` : ''}</div>
                       )}
                     </td>
                   );
@@ -707,7 +707,7 @@ function NeedsGrid({ services, postes, needs, day, plannedDay, goPlanning, canTo
           </tbody>
         </table>
       </div>
-      {day && <div className="mute small">Sous chaque chiffre : combien sont prévus au planning le {longDay(day.day).toLowerCase()}.</div>}
+      {day && <div className="mute small">Sous chaque chiffre : combien sont prévus au planning le {longDay(day.day).toLowerCase()}, et combien vous en mettez en plus ou en moins.</div>}
       {!rows.length && <div className="mute small">Aucun poste pour l’instant : indiquez le poste de chacun dans Équipe, ou ajoutez-en un ici.</div>}
       <div className="row">
         <input className="input" aria-label="Ajouter un poste" placeholder="Ajouter un poste (ex. Runner)" value={add} onChange={(e) => setAdd(e.target.value)} maxLength={40}
