@@ -408,7 +408,7 @@ function ImportPanel({ close, done }: any) {
             }
           }
         }
-        const ocrText = rows.map((r) => r.map((v) => v || '').join('\\t')).join('\\n');
+        const ocrText = rows.map((r) => r.map((v) => v || '').join('\t')).join('\n');
         if (parsePlanning(rows, today()).error) throw new Error('Le PDF est bien lu, mais les dates ou les colonnes du tableau restent illisibles. Essayez un PDF plus net ou un Excel.');
         setPoste('Gouvernante'); setFile(f.name); setText(ocrText); return;
       } finally { await worker.terminate(); }
