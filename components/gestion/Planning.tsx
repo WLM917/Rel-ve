@@ -312,7 +312,8 @@ function ImportPanel({ close, done }: any) {
       // premiers jours ou fusionner des lignes. Les positions des 31 dates servent
       // de repères horizontaux pour affecter chaque texte à sa bonne colonne.
       const firstPage = await pdf.getPage(1);
-      const content = await firstPage.getTextContent();\n      const rawItems = content.items
+      const content = await firstPage.getTextContent();
+      const rawItems = content.items
         .filter((x: any) => typeof x.str === 'string' && x.str.trim())
         .map((x: any) => ({ x: x.transform[4], y: x.transform[5], text: x.str.trim() }));
       const dateItems = rawItems
@@ -356,7 +357,7 @@ function ImportPanel({ close, done }: any) {
           tableRows.push([current.name.replace(/\s+/g, ' ').trim(), ...cells]);
         }
       }
-      const t = tableRows.map((r) => r.join('\\t')).join('\\n');
+      const t = tableRows.map((r) => r.join('\t')).join('\n');
       // Certains plannings sont des scans (image dans le PDF) : PDF.js ne trouve alors aucun texte.
       if (!parsePlanning(parseTable(t), today()).error) {
         setPoste('Gouvernante'); setFile(f.name); setText(t); return;
