@@ -344,7 +344,7 @@ function ImportPanel({ close, done }: any) {
         const ignoredLabels = /^(TO|JANVIER|LUNDI|MARDI|MERCREDI|JEUDI|VENDREDI|SAMEDI|DIMANCHE)$/i;
         const nameItems = rawItems
           .filter((x: any) => x.x < dateXs[0] - 18 && x.y < headerY - 8 &&
-            /\\p{L}/u.test(x.text) && !ignoredLabels.test(x.text))
+            /\p{L}/u.test(x.text) && !ignoredLabels.test(x.text))
           .sort((a: any, b: any) => b.y - a.y);
         const nameRows: { y: number; name: string }[] = [];
         for (const item of nameItems) {
@@ -372,12 +372,12 @@ function ImportPanel({ close, done }: any) {
           }
           const cells = values.map((parts) => {
             const unique = parts.map((v) => v.trim()).filter(Boolean).filter((v, i, all) => all.indexOf(v) === i);
-            return unique.join(' ').replace(/(\\b\\d{1,2}H-\\d{1,2}H\\b)(?: \\1)+/gi, '$1');
+            return unique.join(' ').replace(/(\b\\d{1,2}H-\\d{1,2}H\b)(?: \1)+/gi, '$1');
           });
-          tableRows.push([current.name.replace(/\\s+/g, ' ').trim(), ...cells]);
+          tableRows.push([current.name.replace(/\s+/g, ' ').trim(), ...cells]);
         }
       }
-      const t = tableRows.map((r) => r.join('\\t')).join('\\n');
+      const t = tableRows.map((r) => r.join('\t')).join('\n');
       // Certains plannings sont des scans (image dans le PDF) : PDF.js ne trouve alors aucun texte.
       const textImport = parsePlanning(parseTable(t), today());
       // Ne jamais valider silencieusement un PDF dont une page de planning a été ignorée.
