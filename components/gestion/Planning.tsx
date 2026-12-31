@@ -298,7 +298,7 @@ function ImportPanel({ close, done }: any) {
       if (!XLSX) throw new Error('Lecteur Excel indisponible.');
       const book = XLSX.read(buf, { type: 'array', cellDates: false });
       const sheet = book.Sheets[book.SheetNames[0]];
-      const t = XLSX.utils.sheet_to_csv(sheet, { FS: '\\t', blankrows: false });
+      const t = XLSX.utils.sheet_to_csv(sheet, { FS: '\t', blankrows: false });
       setFile(f.name); setText(t); return;
     }
     if (ext === 'pdf') {
@@ -329,11 +329,11 @@ function ImportPanel({ close, done }: any) {
         let out = '', last = 0;
         for (const item of line) {
           const gap = item.x - last;
-          out += (out ? (gap > 24 ? '\\t' : ' ') : '') + item.text;
+          out += (out ? (gap > 24 ? '\t' : ' ') : '') + item.text;
           last = item.x + item.text.length * 4;
         }
         return out;
-      }).join('\\n');
+      }).join('\n');
       setPoste('Gouvernante');
       setFile(f.name); setText(t); return;
     }
