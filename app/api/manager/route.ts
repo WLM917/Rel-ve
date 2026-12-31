@@ -514,6 +514,19 @@ export const GET = guard(async (req) => {
     case 'effectif': return ok(await effectifView(c, start));
     case 'hours': return ok(await hoursView(c, start));
     case 'pilotage': return ok(await pilotageView(c, start));
+    case 'activity': {
+      const ids = await allowedIds(c);
+      const events = await q<any>(
+        `select a.id, a.event_type, a.event_day, a.summary, a.before_value, a.after_value, a.created_at,
+                actor.name as actor_name, target.name as target_name, target.poste as target_poste
+           from planning_audit a
+           left join users actor on actor.id = a.actor_id
+           left join users target on target.id = a.target_user_id
+          where a.org_id = $1 and a.created_at >= now() - interval '30 days'
+            and ($2::boolean or a.target_user_id = any($3::uuid[]))
+          order by a.created_at desc limit 60`, [c.org, c.owner, ids]);
+      return ok({ events });
+    }
     case 'settings':
       ownerOnly(c);
       return ok({
@@ -576,34 +589,58 @@ export const POST = guard(async (req) => {
       if ((e as any).hire_date && b.day < (e as any).hire_date)
         throw new UserError(`${e.name} débute le ${dayMonth((e as any).hire_date)} : pas d'horaire avant cette date. Pour un début plus tôt, changez la date d'embauche dans sa fiche (Équipe).`);
       const label = str(b.label, 30);
+      const previous = b.id ? await one<any>(
+        'select d_on, d_start, d_end, d_label from shifts where id::text = $1 and org_id = $2 and user_id = $3',
+        [String(b.id), org, e.id]) : null;
       await q('delete from absences where user_id = $1 and day = $2', [e.id, b.day]);
+      let savedId: string | null = null;
       if (b.id) {
-        const r = await q(
+        const r = await one<{ id: string }>(
           `update shifts set d_on = true, d_start = $1, d_end = $2, d_label = $3, updated_at = now()
             where id::text = $4 and org_id = $5 and user_id = $6 returning id`, [b.start, b.end, label, String(b.id), org, e.id]);
-        if (!r.length) throw new UserError('Horaire introuvable.');
+        if (!r) throw new UserError('Horaire introuvable.');
+        savedId = r.id;
       } else {
-        // Un horaire publié puis retiré ce jour-là : on le remet au lieu d'en créer un second. Remis à l'identique, il n'y a plus rien
-        // à publier ; avec d'autres heures, c'est un simple changement (« avant : … »), sans la case « Retiré » à côté.
-        const back = await q(
+        // Un horaire publié puis retiré ce jour-là : on le remet au lieu d'en créer un second.
+        const back = await one<{ id: string }>(
           `update shifts set d_on = true, d_start = $1, d_end = $2, d_label = $3, updated_at = now()
             where id = (select id from shifts where org_id = $4 and user_id = $5 and day = $6 and not d_on and p_on
                          order by (p_start = $1 and p_end = $2) desc, p_start limit 1)
             returning id`, [b.start, b.end, label, org, e.id, b.day]);
-        if (!back.length)
-          await q(`insert into shifts(org_id, user_id, day, d_start, d_end, d_label) values ($1, $2, $3, $4, $5, $6)`,
+        if (back) savedId = back.id;
+        else {
+          const created = await one<{ id: string }>(
+            `insert into shifts(org_id, user_id, day, d_start, d_end, d_label) values ($1, $2, $3, $4, $5, $6) returning id`,
             [org, e.id, b.day, b.start, b.end, label]);
+          savedId = created!.id;
+        }
       }
-      return ok();
+      const beforeValue = previous?.d_on ? `${previous.d_start}–${previous.d_end}${previous.d_label ? ` · ${previous.d_label}` : ''}` : '';
+      const afterValue = `${b.start}–${b.end}${label ? ` · ${label}` : ''}`;
+      if (!previous || !previous.d_on || beforeValue !== afterValue) {
+        await q(
+          `insert into planning_audit(org_id, actor_id, target_user_id, event_type, event_day, summary, before_value, after_value)
+           values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [org, c.u.id, e.id, previous?.d_on ? 'shift-updated' : 'shift-created', b.day,
+            `${previous?.d_on ? 'Horaire modifié' : 'Horaire ajouté'} · ${e.name}`, beforeValue, afterValue]);
+      }
+      return ok({ id: savedId });
     }
 
     case 'shift-delete': {
       const id = String(b.id || '');
-      const owner = await one<{ id: string; poste: string }>(
-        'select u.id, u.poste from shifts s join users u on u.id = s.user_id where s.id::text = $1 and s.org_id = $2', [id, org]);
+      const owner = await one<any>(
+        `select u.id, u.name, u.poste, s.day, s.d_start, s.d_end
+           from shifts s join users u on u.id = s.user_id
+          where s.id::text = $1 and s.org_id = $2`, [id, org]);
       if (!owner || !sees(c, owner)) throw new UserError('Horaire introuvable.');
+      const beforeValue = owner.d_start && owner.d_end ? `${owner.d_start}–${owner.d_end}` : '';
       const gone = await q('delete from shifts where id::text = $1 and org_id = $2 and p_on = false returning id', [id, org]);
       if (!gone.length) await q('update shifts set d_on = false, updated_at = now() where id::text = $1 and org_id = $2', [id, org]);
+      await q(
+        `insert into planning_audit(org_id, actor_id, target_user_id, event_type, event_day, summary, before_value)
+         values ($1, $2, $3, 'shift-removed', $4, $5, $6)`,
+        [org, c.u.id, owner.id, owner.day, `Horaire retiré · ${owner.name}`, beforeValue]);
       return ok();
     }
 
@@ -648,6 +685,12 @@ export const POST = guard(async (req) => {
         return notes;
       });
       if (!res) return ok({ notified: 0, message: 'Rien de nouveau à publier.' });
+      for (const n of res) {
+        await q(
+          `insert into planning_audit(org_id, actor_id, target_user_id, event_type, event_day, summary, after_value)
+           values ($1, $2, $3, 'planning-published', $4, $5, $6)`,
+          [org, c.u.id, n.userId, start, `Planning publié · semaine ${weekLabel(start)}`, n.body]);
+      }
       const origin = originOf(req);
       await Promise.all(res.map((n) => sendPush([n.userId], { title: n.title, body: n.body, url: '/espace' }, origin)));
       return ok({ notified: res.length });

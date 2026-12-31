@@ -368,7 +368,7 @@ function ImportPanel({ close, done }: any) {
           tableRows.push([current.name.replace(/\s+/g, ' ').trim(), ...cells]);
         }
       }
-      const t = tableRows.map((r) => r.join('\\t')).join('\\n');
+      const t = tableRows.map((r) => r.join('\t')).join('\n');
       // Certains plannings sont des scans (image dans le PDF) : PDF.js ne trouve alors aucun texte.
       const textImport = parsePlanning(parseTable(t), today());
       // Ne jamais valider silencieusement un PDF dont une page de planning a été ignorée.
