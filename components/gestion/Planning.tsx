@@ -311,7 +311,8 @@ function ImportPanel({ close, done }: any) {
       // L'extraction linéaire PDF.js mélangeait les cellules et pouvait perdre les
       // premiers jours ou fusionner des lignes. Les positions des 31 dates servent
       // de repères horizontaux pour affecter chaque texte à sa bonne colonne.
-      const firstPage = await pdf.getPage(1);\n      const content = await firstPage.getTextContent();\n      const rawItems = content.items
+      const firstPage = await pdf.getPage(1);
+      const content = await firstPage.getTextContent();\n      const rawItems = content.items
         .filter((x: any) => typeof x.str === 'string' && x.str.trim())
         .map((x: any) => ({ x: x.transform[4], y: x.transform[5], text: x.str.trim() }));
       const dateItems = rawItems
@@ -325,7 +326,7 @@ function ImportPanel({ close, done }: any) {
         const ignoredLabels = /^(TO|JANVIER|LUNDI|MARDI|MERCREDI|JEUDI|VENDREDI|SAMEDI|DIMANCHE)$/i;
         const nameItems = rawItems
           .filter((x: any) => x.x < dateXs[0] - 18 && x.y < headerY - 8 &&
-            /\\p{L}/u.test(x.text) && !ignoredLabels.test(x.text))
+            /\p{L}/u.test(x.text) && !ignoredLabels.test(x.text))
           .sort((a: any, b: any) => b.y - a.y);
         const nameRows: { y: number; name: string }[] = [];
         for (const item of nameItems) {
@@ -350,9 +351,9 @@ function ImportPanel({ close, done }: any) {
           }
           const cells = values.map((parts) => {
             const unique = parts.map((v) => v.trim()).filter(Boolean).filter((v, i, all) => all.indexOf(v) === i);
-            return unique.join(' ').replace(/(\\b\\d{1,2}H-\\d{1,2}H\\b)(?: \\1)+/gi, '$1');
+            return unique.join(' ').replace(/(\b\d{1,2}H-\d{1,2}H\b)(?: \1)+/gi, '$1');
           });
-          tableRows.push([current.name.replace(/\\s+/g, ' ').trim(), ...cells]);
+          tableRows.push([current.name.replace(/\s+/g, ' ').trim(), ...cells]);
         }
       }
       const t = tableRows.map((r) => r.join('\\t')).join('\\n');
