@@ -334,8 +334,84 @@ function ImportPanel({ close, done }: any) {
         }
         return out;
       }).join('\n');
-      setPoste('Gouvernante');
-      setFile(f.name); setText(t); return;
+      // Certains plannings sont des scans (image dans le PDF) : PDF.js ne trouve alors aucun texte.
+      if (!parsePlanning(parseTable(t), today()).error) {
+        setPoste('Gouvernante'); setFile(f.name); setText(t); return;
+      }
+      await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js');
+      const Tesseract = (window as any).Tesseract;
+      if (!Tesseract) throw new Error('Le lecteur OCR est indisponible.');
+      const worker = await Tesseract.createWorker('fra+eng');
+      try {
+        const rows: string[][] = [];
+        for (let p = 1; p <= pdf.numPages; p++) {
+          const page = await pdf.getPage(p);
+          const viewport = page.getViewport({ scale: 4 });
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Impossible de préparer la page PDF.');
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          const result = await worker.recognize(canvas);
+          const words = (result.data.words || []).filter((w: any) => w.text && w.text.trim());
+          const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const vertical: number[] = [], horizontal: number[] = [];
+          for (let x = 0; x < canvas.width; x++) {
+            let dark = 0;
+            for (let y = Math.floor(canvas.height * .08); y < canvas.height * .94; y += 2) {
+              const k = (y * canvas.width + x) * 4;
+              if (image.data[k] < 105 && image.data[k + 1] < 105 && image.data[k + 2] < 105) dark++;
+            }
+            if (dark > canvas.height * .18) vertical.push(x);
+          }
+          for (let y = 0; y < canvas.height; y++) {
+            let dark = 0;
+            for (let x = 0; x < canvas.width; x += 2) {
+              const k = (y * canvas.width + x) * 4;
+              if (image.data[k] < 105 && image.data[k + 1] < 105 && image.data[k + 2] < 105) dark++;
+            }
+            if (dark > canvas.width * .18) horizontal.push(y);
+          }
+          const centers = (values: number[]) => {
+            const out: number[] = [];
+            for (const v of values) {
+              if (!out.length || v - out[out.length - 1] > 4) out.push(v);
+              else out[out.length - 1] = Math.round((out[out.length - 1] + v) / 2);
+            }
+            return out;
+          };
+          const xs = centers(vertical), ys = centers(horizontal);
+          if (xs.length >= 5 && ys.length >= 5) {
+            const grid: string[][] = Array.from({ length: ys.length - 1 }, () => Array(xs.length - 1).fill(''));
+            for (const w of words) {
+              const x = (w.bbox.x0 + w.bbox.x1) / 2, y = (w.bbox.y0 + w.bbox.y1) / 2;
+              const col = xs.findIndex((v, i) => x >= v && x < (xs[i + 1] ?? Infinity));
+              const row = ys.findIndex((v, i) => y >= v && y < (ys[i + 1] ?? Infinity));
+              if (row >= 0 && col >= 0) grid[row][col] += (grid[row][col] ? ' ' : '') + w.text.trim();
+            }
+            rows.push(...grid.filter((r) => r.some((v) => v.trim())));
+          } else {
+            const lines: any[][] = [];
+            for (const w of words.sort((a: any, b: any) => a.bbox.y0 - b.bbox.y0 || a.bbox.x0 - b.bbox.x0)) {
+              let line = lines.find((v) => Math.abs(v[0].bbox.y0 - w.bbox.y0) < 18);
+              if (!line) { line = []; lines.push(line); }
+              line.push(w);
+            }
+            for (const line of lines) {
+              line.sort((a, b) => a.bbox.x0 - b.bbox.x0);
+              const row: string[] = [];
+              for (const w of line) {
+                const col = Math.round(w.bbox.x0 / (canvas.width / 32));
+                row[col] = (row[col] ? row[col] + ' ' : '') + w.text.trim();
+              }
+              rows.push(row);
+            }
+          }
+        }
+        const ocrText = rows.map((r) => r.map((v) => v || '').join('\\t')).join('\\n');
+        if (parsePlanning(rows, today()).error) throw new Error('Le PDF est bien lu, mais les dates ou les colonnes du tableau restent illisibles. Essayez un PDF plus net ou un Excel.');
+        setPoste('Gouvernante'); setFile(f.name); setText(ocrText); return;
+      } finally { await worker.terminate(); }
     }
     throw new Error('Format non pris en charge. Utilisez PDF, Excel, ODS, CSV, TSV ou TXT.');
   };
