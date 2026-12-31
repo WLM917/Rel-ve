@@ -129,7 +129,7 @@ export function parsePlanning(rows: string[][], todayIso: string): ImportResult 
       bad.push({ name, day, text });
     });
     // Une ligne sans aucune case reconnue (ex. « TO 527 567… ») n'est pas une personne.
-    if (!seen) continue;
+    // Une ligne avec un nom et les colonnes du tableau peut être une personne sans service planifié (ex. planning à confirmer).\n    if (!seen && r.length <= nCol + 1) continue;
     unknown.push(...bad);
     const poste = posteCol >= 0 ? (r[posteCol] || '').trim().slice(0, 40) : '';
     const same = people.find((p) => nameKey(p.name) === nameKey(name));
