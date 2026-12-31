@@ -275,11 +275,69 @@ function ImportPanel({ close, done }: any) {
   const fresh = res && team ? res.people.filter((p) => !team.has(nameKey(p.name))) : [];
   const noPoste = fresh.filter((p) => !p.poste).length;
   const readFile = async (f: File) => {
-    // Un CSV d'Excel peut être en Windows-1252 : on le relit dans ce codage si l'UTF-8 donne des caractères cassés.
+    const ext = f.name.toLowerCase().split('.').pop();
     const buf = await f.arrayBuffer();
-    let t = new TextDecoder('utf-8').decode(buf);
-    if (t.includes('\uFFFD')) t = new TextDecoder('windows-1252').decode(buf);
-    setFile(f.name); setText(t);
+    if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
+      // Un CSV d'Excel peut être en Windows-1252.
+      let t = new TextDecoder('utf-8').decode(buf);
+      if (t.includes('\uFFFD')) t = new TextDecoder('windows-1252').decode(buf);
+      setFile(f.name); setText(t); return;
+    }
+    const loadScript = (src: string) => new Promise<void>((resolve, reject) => {
+      const existing = document.querySelector(`script[src="${src}"]`) as HTMLScriptElement | null;
+      if (existing?.dataset.loaded === 'yes') return resolve();
+      const script = existing || document.createElement('script');
+      script.src = src;
+      script.onload = () => { script.dataset.loaded = 'yes'; resolve(); };
+      script.onerror = () => reject(new Error('Impossible de charger le lecteur de fichier.'));
+      if (!existing) document.head.appendChild(script);
+    });
+    if (ext === 'xlsx' || ext === 'xls' || ext === 'ods') {
+      await loadScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+      const XLSX = (window as any).XLSX;
+      if (!XLSX) throw new Error('Lecteur Excel indisponible.');
+      const book = XLSX.read(buf, { type: 'array', cellDates: false });
+      const sheet = book.Sheets[book.SheetNames[0]];
+      const t = XLSX.utils.sheet_to_csv(sheet, { FS: '\t', blankrows: false });
+      setFile(f.name); setText(t); return;
+    }
+    if (ext === 'pdf') {
+      await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+      const pdfjs = (window as any).pdfjsLib;
+      if (!pdfjs) throw new Error('Lecteur PDF indisponible.');
+      pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      const pdf = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
+      const lines: { y: number; x: number; text: string }[][] = [];
+      for (let p = 1; p <= pdf.numPages; p++) {
+        const page = await pdf.getPage(p);
+        const content = await page.getTextContent();
+        const items = content.items.filter((x: any) => typeof x.str === 'string' && x.str.trim()).map((x: any) => ({
+          x: x.transform[4], y: x.transform[5], text: x.str.trim()
+        })).sort((a: any, b: any) => Math.abs(b.y - a.y) > 3 ? b.y - a.y : a.x - b.x);
+        const pageLines: { y: number; x: number; text: string }[][] = [];
+        for (const item of items) {
+          let line = pageLines.find((v) => Math.abs(v[0].y - item.y) <= 3);
+          if (!line) { line = []; pageLines.push(line); }
+          line.push(item);
+        }
+        for (const line of pageLines) {
+          line.sort((a, b) => a.x - b.x);
+          lines.push(line);
+        }
+      }
+      const t = lines.map((line) => {
+        let out = '', last = 0;
+        for (const item of line) {
+          const gap = item.x - last;
+          out += (out ? (gap > 24 ? '\t' : ' ') : '') + item.text;
+          last = item.x + item.text.length * 4;
+        }
+        return out;
+      }).join('\n');
+      setPoste('Gouvernante');
+      setFile(f.name); setText(t); return;
+    }
+    throw new Error('Format non pris en charge. Utilisez PDF, Excel, ODS, CSV, TSV ou TXT.');
   };
   return (
     <>
@@ -290,9 +348,9 @@ function ImportPanel({ close, done }: any) {
             <h2>Importer un planning</h2>
             <button className="btn small" onClick={close}>Fermer</button>
           </div>
-          <div className="soft small">Depuis Excel ou Google Sheets : une ligne par personne, une colonne par jour. Première colonne : le nom ; en-tête : les dates (1/12, 01/12/2026…). Dans les cases : les horaires (8h-16h, 6h30-14h30), R pour repos, ou un code d’absence (CP, AM…). Une colonne « Poste » est reprise si elle existe.</div>
-          <label className="field">Fichier CSV (dans Excel : Fichier › Enregistrer sous › CSV)
-            <input className="input" type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f).catch(() => a.setErr('Fichier illisible.')); }} />
+          <div className="soft small">Depuis un PDF, Excel, ODS ou CSV : une ligne par personne, une colonne par jour. Pour les PDF, vérifiez soigneusement l’aperçu, car la disposition du tableau peut varier. Première colonne : le nom ; en-tête : les dates (1/12, 01/12/2026…). Dans les cases : les horaires (8h-16h, 6h30-14h30), R pour repos, ou un code d’absence (CP, AM…). Une colonne « Poste » est reprise si elle existe.</div>
+          <label className="field">Fichier PDF, Excel, ODS, CSV, TSV ou TXT
+            <input className="input" type="file" accept=".pdf,.xlsx,.xls,.ods,.csv,.tsv,.txt,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f).catch(() => a.setErr('Fichier illisible.')); }} />
           </label>
           <label className="field">Ou collez ici les cases copiées depuis Excel (avec la ligne des dates)
             <textarea className="input" rows={4} value={file ? '' : text} placeholder={file ? `Fichier : ${file}` : 'Nom	1/12	2/12…'} onChange={(e) => { setFile(''); setText(e.target.value); }} />
