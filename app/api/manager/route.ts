@@ -1079,8 +1079,11 @@ export const POST = guard(async (req) => {
         const aUser: string[] = [], aDay: string[] = [], aCode: string[] = [];
         for (const r of rows) {
           let u = byKey.get(nameKey(r.name));
-          if (u) matched++;
-          else {
+          if (u) {
+            matched++;
+            // Lorsqu'un poste par défaut est indiqué à l'import, il s'applique aussi aux personnes déjà présentes.
+            if (defPoste) await k.query('update users set poste = $1 where id = $2 and org_id = $3', [defPoste, u.id, org]);
+          } else {
             const ins = await k.query(
               `insert into users(org_id, role, name, poste, contract, weekly_hours, invite_token, badge_pin)
                values ($1, 'employee', $2, $3, 'salarie', 35, $4, $5) returning id, name, poste`, [org, r.name, r.poste, newToken(), pin()]);
