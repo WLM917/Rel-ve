@@ -311,23 +311,29 @@ function ImportPanel({ close, done }: any) {
       // L'extraction linéaire PDF.js mélangeait les cellules et pouvait perdre les
       // premiers jours ou fusionner des lignes. Les positions des 31 dates servent
       // de repères horizontaux pour affecter chaque texte à sa bonne colonne.
-      const firstPage = await pdf.getPage(1);
-      const content = await firstPage.getTextContent();
-      const rawItems = content.items
-        .filter((x: any) => typeof x.str === 'string' && x.str.trim())
-        .map((x: any) => ({ x: x.transform[4], y: x.transform[5], text: x.str.trim() }));
-      const dateItems = rawItems
-        .map((x: any) => ({ ...x, date: parseDate(x.text, today()) }))
-        .filter((x: any) => x.date)
-        .sort((a: any, b: any) => a.x - b.x);
-      let tableRows: string[][] = [];
-      if (dateItems.length >= 28) {
+      // Lire toutes les pages : certains plannings répartissent les salariés sur plusieurs pages.
+      // Chaque page possède son propre repère de dates ; on conserve une seule ligne d'en-tête
+      // et on concatène les salariés. Le parseur fusionne ensuite les homonymes exacts.
+      const tableRows: string[][] = [];
+      let headerWritten = false;
+      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+        const page = await pdf.getPage(pageNumber);
+        const content = await page.getTextContent();
+        const rawItems = content.items
+          .filter((x: any) => typeof x.str === 'string' && x.str.trim())
+          .map((x: any) => ({ x: x.transform[4], y: x.transform[5], text: x.str.trim() }));
+        const dateItems = rawItems
+          .map((x: any) => ({ ...x, date: parseDate(x.text, today()) }))
+          .filter((x: any) => x.date)
+          .sort((a: any, b: any) => a.x - b.x);
+        // Une page de continuation sans son en-tête ne peut pas être alignée sûrement.
+        if (dateItems.length < 28) continue;
         const dateXs = dateItems.map((x: any) => x.x);
         const headerY = dateItems.reduce((sum: number, x: any) => sum + x.y, 0) / dateItems.length;
         const ignoredLabels = /^(TO|JANVIER|LUNDI|MARDI|MERCREDI|JEUDI|VENDREDI|SAMEDI|DIMANCHE)$/i;
         const nameItems = rawItems
           .filter((x: any) => x.x < dateXs[0] - 18 && x.y < headerY - 8 &&
-            /\p{L}/u.test(x.text) && !ignoredLabels.test(x.text))
+            /\\p{L}/u.test(x.text) && !ignoredLabels.test(x.text))
           .sort((a: any, b: any) => b.y - a.y);
         const nameRows: { y: number; name: string }[] = [];
         for (const item of nameItems) {
@@ -336,7 +342,10 @@ function ImportPanel({ close, done }: any) {
           row.name += (row.name ? ' ' : '') + item.text;
         }
         nameRows.sort((a, b) => b.y - a.y);
-        tableRows = [['Nom', ...dateItems.map((x: any) => x.text)]];
+        if (!headerWritten) {
+          tableRows.push(['Nom', ...dateItems.map((x: any) => x.text)]);
+          headerWritten = true;
+        }
         for (let ri = 0; ri < nameRows.length; ri++) {
           const current = nameRows[ri];
           const nextY = nameRows[ri + 1]?.y ?? -Infinity;
@@ -352,12 +361,12 @@ function ImportPanel({ close, done }: any) {
           }
           const cells = values.map((parts) => {
             const unique = parts.map((v) => v.trim()).filter(Boolean).filter((v, i, all) => all.indexOf(v) === i);
-            return unique.join(' ').replace(/(\b\d{1,2}H-\d{1,2}H\b)(?: \1)+/gi, '$1');
+            return unique.join(' ').replace(/(\\b\\d{1,2}H-\\d{1,2}H\\b)(?: \\1)+/gi, '$1');
           });
-          tableRows.push([current.name.replace(/\s+/g, ' ').trim(), ...cells]);
+          tableRows.push([current.name.replace(/\\s+/g, ' ').trim(), ...cells]);
         }
       }
-      const t = tableRows.map((r) => r.join('\t')).join('\n');
+      const t = tableRows.map((r) => r.join('\\t')).join('\\n');
       // Certains plannings sont des scans (image dans le PDF) : PDF.js ne trouve alors aucun texte.
       if (!parsePlanning(parseTable(t), today()).error) {
         setPoste('Gouvernante'); setFile(f.name); setText(t); return;
