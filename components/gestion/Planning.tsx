@@ -316,6 +316,7 @@ function ImportPanel({ close, done }: any) {
       // et on concatène les salariés. Le parseur fusionne ensuite les homonymes exacts.
       const tableRows: string[][] = [];
       let headerWritten = false;
+      let pagesWithDateHeader = 0;
       for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
         const page = await pdf.getPage(pageNumber);
         const content = await page.getTextContent();
@@ -328,6 +329,7 @@ function ImportPanel({ close, done }: any) {
           .sort((a: any, b: any) => a.x - b.x);
         // Une page de continuation sans son en-tête ne peut pas être alignée sûrement.
         if (dateItems.length < 28) continue;
+        pagesWithDateHeader++;
         const dateXs = dateItems.map((x: any) => x.x);
         const headerY = dateItems.reduce((sum: number, x: any) => sum + x.y, 0) / dateItems.length;
         const ignoredLabels = /^(TO|JANVIER|LUNDI|MARDI|MERCREDI|JEUDI|VENDREDI|SAMEDI|DIMANCHE)$/i;
@@ -368,7 +370,9 @@ function ImportPanel({ close, done }: any) {
       }
       const t = tableRows.map((r) => r.join('\\t')).join('\\n');
       // Certains plannings sont des scans (image dans le PDF) : PDF.js ne trouve alors aucun texte.
-      if (!parsePlanning(parseTable(t), today()).error) {
+      const textImport = parsePlanning(parseTable(t), today());
+      // Ne jamais valider silencieusement un PDF dont une page de planning a été ignorée.
+      if (!textImport.error && pagesWithDateHeader === pdf.numPages) {
         setPoste('Gouvernante'); setFile(f.name); setText(t); return;
       }
       await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js');
