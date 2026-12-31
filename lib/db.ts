@@ -253,6 +253,20 @@ create table if not exists contracts (
   sent_at timestamptz
 );
 create index if not exists contracts_user on contracts(user_id, created_at);
+-- Journal des changements de planning : traçabilité des ajouts, modifications, retraits et publications.
+create table if not exists planning_audit (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  actor_id uuid references users(id) on delete set null,
+  target_user_id uuid references users(id) on delete set null,
+  event_type text not null,
+  event_day date,
+  summary text not null,
+  before_value text not null default '',
+  after_value text not null default '',
+  created_at timestamptz not null default now()
+);
+create index if not exists planning_audit_org_created on planning_audit(org_id, created_at desc);
 create table if not exists join_hits (ip text not null, at timestamptz not null default now());
 create index if not exists join_hits_ip on join_hits(ip, at);
 commit;
