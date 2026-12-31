@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import { AvailabilityInbox } from '../Availability';
 import { dayMonth, today } from '@/lib/util';
 import { ROLES } from '@/lib/roles';
 import { api, CopyButton, useAction } from '../ui';
@@ -113,6 +114,7 @@ export function Team() {
       </div>
       {bulk && <BulkPostes list={list} postes={postes} close={() => setBulk(false)} reload={load} />}
       {reqs.length > 0 && <Requests requests={reqs} team={list} reload={load} me={me} />}
+      <AvailabilityInbox />
       {!me.owner && <div className="card line soft small">Vous êtes manager{me.all ? '' : ` de : ${me.postes.join(', ')}`}. Vous voyez et gérez {me.all ? 'toute l’équipe' : 'les personnes de ces postes'}. Les réglages de l'établissement, l'abonnement et la nomination des managers restent au responsable.</div>}
       {me.owner && teamToken !== undefined && <TeamLink token={teamToken} origin={origin} onChange={setTeamToken} />}
       <div className="soft small">Vous pouvez aussi créer la fiche vous-même avec « Ajouter une personne » et lui envoyer son lien personnel. Chacun a un code à 4 chiffres pour la badgeuse.</div>
