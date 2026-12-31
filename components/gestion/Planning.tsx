@@ -307,33 +307,55 @@ function ImportPanel({ close, done }: any) {
       if (!pdfjs) throw new Error('Lecteur PDF indisponible.');
       pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       const pdf = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
-      const lines: { y: number; x: number; text: string }[][] = [];
-      for (let p = 1; p <= pdf.numPages; p++) {
-        const page = await pdf.getPage(p);
-        const content = await page.getTextContent();
-        const items = content.items.filter((x: any) => typeof x.str === 'string' && x.str.trim()).map((x: any) => ({
-          x: x.transform[4], y: x.transform[5], text: x.str.trim()
-        })).sort((a: any, b: any) => Math.abs(b.y - a.y) > 3 ? b.y - a.y : a.x - b.x);
-        const pageLines: { y: number; x: number; text: string }[][] = [];
-        for (const item of items) {
-          let line = pageLines.find((v) => Math.abs(v[0].y - item.y) <= 3);
-          if (!line) { line = []; pageLines.push(line); }
-          line.push(item);
+      // Reconstituer le vrai tableau PDF à partir des coordonnées des dates.
+      // L'extraction linéaire PDF.js mélangeait les cellules et pouvait perdre les
+      // premiers jours ou fusionner des lignes. Les positions des 31 dates servent
+      // de repères horizontaux pour affecter chaque texte à sa bonne colonne.
+      const rawItems = content.items
+        .filter((x: any) => typeof x.str === 'string' && x.str.trim())
+        .map((x: any) => ({ x: x.transform[4], y: x.transform[5], text: x.str.trim() }));
+      const dateItems = rawItems
+        .map((x: any) => ({ ...x, date: parseDate(x.text, today()) }))
+        .filter((x: any) => x.date)
+        .sort((a: any, b: any) => a.x - b.x);
+      let tableRows: string[][] = [];
+      if (dateItems.length >= 28) {
+        const dateXs = dateItems.map((x: any) => x.x);
+        const headerY = dateItems.reduce((sum: number, x: any) => sum + x.y, 0) / dateItems.length;
+        const ignoredLabels = /^(TO|JANVIER|LUNDI|MARDI|MERCREDI|JEUDI|VENDREDI|SAMEDI|DIMANCHE)$/i;
+        const nameItems = rawItems
+          .filter((x: any) => x.x < dateXs[0] - 18 && x.y < headerY - 8 &&
+            /\\p{L}/u.test(x.text) && !ignoredLabels.test(x.text))
+          .sort((a: any, b: any) => b.y - a.y);
+        const nameRows: { y: number; name: string }[] = [];
+        for (const item of nameItems) {
+          let row = nameRows.find((v) => Math.abs(v.y - item.y) <= 3);
+          if (!row) { row = { y: item.y, name: '' }; nameRows.push(row); }
+          row.name += (row.name ? ' ' : '') + item.text;
         }
-        for (const line of pageLines) {
-          line.sort((a, b) => a.x - b.x);
-          lines.push(line);
+        nameRows.sort((a, b) => b.y - a.y);
+        tableRows = [['Nom', ...dateItems.map((x: any) => x.text)]];
+        for (let ri = 0; ri < nameRows.length; ri++) {
+          const current = nameRows[ri];
+          const nextY = nameRows[ri + 1]?.y ?? -Infinity;
+          const values: string[][] = Array.from({ length: dateItems.length }, () => []);
+          for (const item of rawItems) {
+            if (item.y > current.y + 3 || item.y <= nextY + 3 || item.x < dateXs[0] - 18) continue;
+            let col = 0, distance = Infinity;
+            dateXs.forEach((x: number, i: number) => {
+              const d = Math.abs(item.x - x);
+              if (d < distance) { distance = d; col = i; }
+            });
+            if (distance <= 17) values[col].push(item.text);
+          }
+          const cells = values.map((parts) => {
+            const unique = parts.map((v) => v.trim()).filter(Boolean).filter((v, i, all) => all.indexOf(v) === i);
+            return unique.join(' ').replace(/(\\b\\d{1,2}H-\\d{1,2}H\\b)(?: \\1)+/gi, '$1');
+          });
+          tableRows.push([current.name.replace(/\\s+/g, ' ').trim(), ...cells]);
         }
       }
-      const t = lines.map((line) => {
-        let out = '', last = 0;
-        for (const item of line) {
-          const gap = item.x - last;
-          out += (out ? (gap > 24 ? '\t' : ' ') : '') + item.text;
-          last = item.x + item.text.length * 4;
-        }
-        return out;
-      }).join('\n');
+      const t = tableRows.map((r) => r.join('\\t')).join('\\n');
       // Certains plannings sont des scans (image dans le PDF) : PDF.js ne trouve alors aucun texte.
       if (!parsePlanning(parseTable(t), today()).error) {
         setPoste('Gouvernante'); setFile(f.name); setText(t); return;
