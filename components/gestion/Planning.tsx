@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { dayMonth, fmtDay, longDay, mondayOf, shortDay, today } from '@/lib/util';
-import { nameKey, parsePlanning, parseTable } from '@/lib/importPlanning';
+import { nameKey, parseDate, parsePlanning, parseTable } from '@/lib/importPlanning';
 import { RULES } from '@/lib/rules';
 import { api, useAction, WeekNav } from '../ui';
 import { focusOf, Shortages, type Focus } from './Effectif';
@@ -311,7 +311,7 @@ function ImportPanel({ close, done }: any) {
       // L'extraction linéaire PDF.js mélangeait les cellules et pouvait perdre les
       // premiers jours ou fusionner des lignes. Les positions des 31 dates servent
       // de repères horizontaux pour affecter chaque texte à sa bonne colonne.
-      const rawItems = content.items
+      const firstPage = await pdf.getPage(1);\n      const content = await firstPage.getTextContent();\n      const rawItems = content.items
         .filter((x: any) => typeof x.str === 'string' && x.str.trim())
         .map((x: any) => ({ x: x.transform[4], y: x.transform[5], text: x.str.trim() }));
       const dateItems = rawItems
