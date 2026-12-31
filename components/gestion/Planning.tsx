@@ -260,6 +260,9 @@ function Editor({ emp, day, presets, notYet, absence, shifts, reload, close }: a
 function ImportPanel({ close, done }: any) {
   const [text, setText] = useState('');
   const [file, setFile] = useState('');
+  const [workbook, setWorkbook] = useState<any>(null);
+  const [sheets, setSheets] = useState<string[]>([]);
+  const [sheetName, setSheetName] = useState('');
   const [poste, setPoste] = useState('');
   const [publish, setPublish] = useState(true);
   const [team, setTeam] = useState<Set<string> | null>(null);
@@ -281,6 +284,7 @@ function ImportPanel({ close, done }: any) {
       // Un CSV d'Excel peut être en Windows-1252.
       let t = new TextDecoder('utf-8').decode(buf);
       if (t.includes('\uFFFD')) t = new TextDecoder('windows-1252').decode(buf);
+      setWorkbook(null); setSheets([]); setSheetName('');
       setFile(f.name); setText(t); return;
     }
     const loadScript = (src: string) => new Promise<void>((resolve, reject) => {
@@ -292,16 +296,21 @@ function ImportPanel({ close, done }: any) {
       script.onerror = () => reject(new Error('Impossible de charger le lecteur de fichier.'));
       if (!existing) document.head.appendChild(script);
     });
-    if (ext === 'xlsx' || ext === 'xls' || ext === 'ods') {
+    if (ext === 'xlsx' || ext === 'xls' || ext === 'xlsm' || ext === 'xlsb' || ext === 'ods') {
       await loadScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
       const XLSX = (window as any).XLSX;
       if (!XLSX) throw new Error('Lecteur Excel indisponible.');
       const book = XLSX.read(buf, { type: 'array', cellDates: false });
-      const sheet = book.Sheets[book.SheetNames[0]];
+      const names: string[] = book.SheetNames || [];
+      if (!names.length) throw new Error('Aucune feuille trouvée dans ce classeur.');
+      const selected = names[0];
+      const sheet = book.Sheets[selected];
       const t = XLSX.utils.sheet_to_csv(sheet, { FS: '\t', blankrows: false });
+      setWorkbook(book); setSheets(names); setSheetName(selected);
       setFile(f.name); setText(t); return;
     }
     if (ext === 'pdf') {
+      setWorkbook(null); setSheets([]); setSheetName('');
       await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
       const pdfjs = (window as any).pdfjsLib;
       if (!pdfjs) throw new Error('Lecteur PDF indisponible.');
@@ -450,7 +459,7 @@ function ImportPanel({ close, done }: any) {
         setPoste('Gouvernante'); setFile(f.name); setText(ocrText); return;
       } finally { await worker.terminate(); }
     }
-    throw new Error('Format non pris en charge. Utilisez PDF, Excel, ODS, CSV, TSV ou TXT.');
+    throw new Error('Format non pris en charge. Utilisez PDF, Excel (XLS, XLSX, XLSM, XLSB), ODS, CSV, TSV ou TXT.');
   };
   return (
     <>
@@ -463,10 +472,18 @@ function ImportPanel({ close, done }: any) {
           </div>
           <div className="soft small">Depuis un PDF, Excel, ODS ou CSV : une ligne par personne, une colonne par jour. Pour les PDF, vérifiez soigneusement l’aperçu, car la disposition du tableau peut varier. Première colonne : le nom ; en-tête : les dates (1/12, 01/12/2026…). Dans les cases : les horaires (8h-16h, 6h30-14h30), R pour repos, ou un code d’absence (CP, AM…). Une colonne « Poste » est reprise si elle existe.</div>
           <label className="field">Fichier PDF, Excel, ODS, CSV, TSV ou TXT
-            <input className="input" type="file" accept=".pdf,.xlsx,.xls,.ods,.csv,.tsv,.txt,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f).catch(() => a.setErr('Fichier illisible.')); }} />
+            <input className="input" type="file" accept=".pdf,.xlsx,.xls,.xlsm,.xlsb,.ods,.csv,.tsv,.txt,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f).catch(() => a.setErr('Fichier illisible.')); }} />
           </label>
+          {sheets.length > 1 && workbook && <label className="field">Feuille du classeur Excel
+            <select className="input" value={sheetName} onChange={(e) => {
+              const next = e.target.value;
+              const XLSX = (window as any).XLSX;
+              const sheet = workbook.Sheets[next];
+              if (sheet && XLSX) { setSheetName(next); setText(XLSX.utils.sheet_to_csv(sheet, { FS: '\t', blankrows: false })); }
+            }}>{sheets.map((name) => <option key={name} value={name}>{name}</option>)}</select>
+          </label>}
           <label className="field">Ou collez ici les cases copiées depuis Excel (avec la ligne des dates)
-            <textarea className="input" rows={4} value={file ? '' : text} placeholder={file ? `Fichier : ${file}` : 'Nom	1/12	2/12…'} onChange={(e) => { setFile(''); setText(e.target.value); }} />
+            <textarea className="input" rows={4} value={file ? '' : text} placeholder={file ? `Fichier : ${file}` : 'Nom	1/12	2/12…'} onChange={(e) => { setFile(''); setWorkbook(null); setSheets([]); setSheetName(''); setText(e.target.value); }} />
           </label>
           {res?.error && <div className="err" role="alert">{res.error}</div>}
           {res && !res.error && (
