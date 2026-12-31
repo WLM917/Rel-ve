@@ -8,6 +8,7 @@ import { api, Bell, logout, useAction, WeekNav } from './ui';
 import { DemoBarEmployee } from './Demo';
 import { MonDossier } from './MonDossier';
 import { Messages, useUnread } from './Messages';
+import { Availability } from './Availability';
 
 type Me = { name: string; poste: string; org: string; pin: string | null; contract: string; missionStart: string | null; missionEnd: string | null };
 const TABS = [
@@ -16,6 +17,7 @@ const TABS = [
   ['messages', 'Messages', 'M4 5h16v11H9l-5 4z'],
   ['heures', 'Heures', 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18M12 7v5l3 2'],
   ['profil', 'Profil', 'M12 12a4 4 0 1 0 0-8a4 4 0 0 0 0 8M4 21a8 8 0 0 1 16 0'],
+  ['dispos', 'Dispos', 'M4 5h16v15H4zM8 3v4M16 3v4M4 10h16'],
 ] as const;
 
 export function Espace({ me, demo, lead }: { me: Me; demo?: boolean; lead?: string | null }) {
@@ -49,6 +51,7 @@ export function Espace({ me, demo, lead }: { me: Me; demo?: boolean; lead?: stri
         {tab === 'messages' && <Messages role="employee" />}
         {tab === 'heures' && <HeuresEmp start={start} setStart={setStart} />}
         {tab === 'profil' && <Profil me={me} />}
+        {tab === 'dispos' && <Availability />}
       </main>
       <nav className="bottom" aria-label="Navigation">
         <div className="in">
