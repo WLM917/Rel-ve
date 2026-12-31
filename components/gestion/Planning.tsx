@@ -334,6 +334,7 @@ function ImportPanel({ close, done }: any) {
         }
         return out;
       }).join('\\n');
+      setPoste('Gouvernante');
       setFile(f.name); setText(t); return;
     }
     throw new Error('Format non pris en charge. Utilisez PDF, Excel, ODS, CSV, TSV ou TXT.');
