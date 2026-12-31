@@ -96,6 +96,7 @@ export function Pilotage({ start, setStart, goTeam }: { start: string; setStart:
         <div className="mute small">Cadres : les managers, le chef de cuisine et la direction{d.encadrants.length ? ` (${d.encadrants.join(', ')})` : ''}. Les autres salariés ne sont pas comptés ici.</div>
       </div>
 
+      <PlanningHistory />
     </div>
   );
 }
@@ -139,5 +140,44 @@ function Money({ day, field, value, other, reload }: any) {
         placeholder="€" style={{ width: 96 }} />
       {state && <div className="small err">{state}</div>}
     </span>
+  );
+}
+
+
+function PlanningHistory() {
+  const [events, setEvents] = useState<any[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    api('/api/manager?view=activity')
+      .then((r) => { if (active) setEvents(r.events || []); })
+      .catch((e) => { if (active) setError(e.message || 'Historique indisponible.'); });
+    return () => { active = false; };
+  }, []);
+  return (
+    <div className="card stack" style={{ gap: 10 }}>
+      <div>
+        <h3>Historique des changements</h3>
+        <div className="soft small">Ajouts, modifications, retraits et publications des 30 derniers jours. Chaque action indique qui l'a faite et pour quel salarié.</div>
+      </div>
+      {events === null ? <div className="mute small">{error || 'Chargement de l’historique…'}</div>
+        : events.length === 0 ? <div className="mute small">Aucun changement de planning enregistré sur les 30 derniers jours.</div>
+        : events.map((e) => (
+          <div key={e.id} className="stack" style={{ gap: 4, borderTop: '1px solid var(--line2)', paddingTop: 9 }}>
+            <div className="row between" style={{ alignItems: 'flex-start', gap: 10 }}>
+              <b>{e.summary}</b>
+              <span className="mute small" style={{ whiteSpace: 'nowrap' }}>{new Date(e.created_at).toLocaleString('fr-FR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>
+            </div>
+            <div className="soft small">{e.target_name ? `Salarié : ${e.target_name}${e.target_poste ? ` · ${e.target_poste}` : ''} · ` : ''}Par ${e.actor_name || 'Compte indisponible'}</div>
+            {(e.before_value || e.after_value) && (
+              <div className="small" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                {e.before_value && <div className="mute">Avant : {e.before_value}</div>}
+                {e.after_value && <div className="soft">{e.event_type === 'planning-published' ? e.after_value : `Après : ${e.after_value}`}</div>}
+              </div>
+            )}
+          </div>
+        ))}
+      {error && <div className="err" role="alert">{error}</div>}
+    </div>
   );
 }
