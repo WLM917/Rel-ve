@@ -419,6 +419,58 @@ create table if not exists api_keys (
 create index if not exists api_keys_org on api_keys(org_id);
 create table if not exists api_calls (key_id uuid not null references api_keys(id) on delete cascade, at timestamptz not null default now(), method text not null default '', path text not null default '', status int not null default 0);
 create index if not exists api_calls_key on api_calls(key_id, at);
+-- Chambres de l'hôtel (numéro, étage, difficulté) et leur journée : départ ou recouche, qui la fait, où elle en est.
+create table if not exists rooms (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  number text not null,
+  floor text not null default '',
+  weight numeric not null default 1,
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists rooms_org_number on rooms(org_id, number) where active;
+create table if not exists room_days (
+  org_id uuid not null references orgs(id) on delete cascade,
+  room_id uuid not null references rooms(id) on delete cascade,
+  day date not null,
+  kind text not null check (kind in ('depart', 'recouche')),
+  assignee uuid references users(id) on delete set null,
+  status text not null default 'todo' check (status in ('todo', 'doing', 'done', 'blocked')),
+  note text not null default '',
+  started_at timestamptz, done_at timestamptz, checked_at timestamptz,
+  checked_by uuid references users(id) on delete set null,
+  updated_at timestamptz not null default now(),
+  primary key (room_id, day)
+);
+create index if not exists room_days_org_day on room_days(org_id, day);
+-- Cahier de consignes : ce qu'une équipe transmet à une autre (service, responsable, date limite, statut), avec « lu » et réponses.
+create table if not exists notes (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  service text not null,
+  title text not null,
+  body text not null default '',
+  author_id uuid references users(id) on delete set null,
+  assignee_id uuid references users(id) on delete set null,
+  due_day date,
+  urgent boolean not null default false,
+  status text not null default 'todo' check (status in ('todo', 'doing', 'done')),
+  done_by uuid references users(id) on delete set null,
+  done_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists notes_org on notes(org_id, status, created_at desc);
+create table if not exists note_reads (note_id uuid not null references notes(id) on delete cascade, user_id uuid not null references users(id) on delete cascade, at timestamptz not null default now(), primary key (note_id, user_id));
+create table if not exists note_comments (
+  id uuid primary key default gen_random_uuid(),
+  note_id uuid not null references notes(id) on delete cascade,
+  user_id uuid references users(id) on delete set null,
+  body text not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists note_comments_note on note_comments(note_id, created_at);
 create index if not exists support_hits_ip on support_hits(ip, at);
 commit;
 `;

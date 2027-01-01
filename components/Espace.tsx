@@ -8,6 +8,8 @@ import { unavailOn, unavailText, unavailWhen, WEEKDAY_NAMES } from '@/lib/avail'
 import { api, Bell, clearOffline, logout, useAction, WeekNav } from './ui';
 import { DemoBarEmployee } from './Demo';
 import { MonDossier } from './MonDossier';
+import { MyRooms } from './Rooms';
+import { NotesBoard } from './Notes';
 import { Messages, useUnread } from './Messages';
 
 type Me = { id: string; name: string; poste: string; org: string; pin: string | null; contract: string; missionStart: string | null; missionEnd: string | null };
@@ -160,10 +162,12 @@ function Accueil({ me, goPlanning, goProfil, goHeures }: any) {
         )) : d.absence ? <b><span className="abs-tag">{d.absence}</span></b> : <b>Repos</b>}
         {ongoing && <div className="note small">En service depuis {ongoing.start}{ongoing.pauseMin ? `, ${ongoing.pauseMin} min de pause` : ''}</div>}
       </div>
+      <MyRooms />
       <button className="card row between" onClick={goPlanning} style={{ border: 0, color: 'inherit', textAlign: 'left' }}>
         <div><div className="mute small">Prochain service</div><b>{d.next ? `${longDay(d.next.day)}${d.next.label ? ` · ${d.next.label}` : ''}` : 'Rien de prévu pour l’instant'}</b></div>
         {d.next && <span style={{ font: '400 21px var(--title)', whiteSpace: 'nowrap' }}>{d.next.start} – {d.next.end}</span>}
       </button>
+      <NotesBoard compact />
       <CounterCard c={d.counter} onOpen={goHeures} />
       {push && push !== 'on' && (
         <div className="card line stack" style={{ gap: 8 }}>

@@ -22,6 +22,8 @@ export default async function Page() {
   const scope = {
     owner, name: u.name, access, direction: u.role === 'manager', role: access ? ACCESS_SHORT[access] : 'Manager',
     label: u.role === 'manager' ? '' : postes.length ? postes.join(', ') : 'tous les services',
+    // Répartition des chambres : un hôtel, la direction ou la gouvernante (manager des étages).
+    rooms: activityOf(org0?.kind).mode === 'rooms' && (owner || (u.role === 'employee' && (!postes.length || effPostes.some((p) => postes.map(normPoste).includes(normPoste(p)))))),
     housekeeping: u.role === 'manager' || !postes.length || effPostes.some((p) => postes.map(normPoste).includes(normPoste(p))),
   };
   let demo: DemoInfo | null = null;

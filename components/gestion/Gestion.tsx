@@ -10,16 +10,19 @@ import { Pilotage } from './Pilotage';
 import { Planning, type Focus } from './Planning';
 import { Settings } from './Settings';
 import { Team, usePending } from './Team';
+import { RoomsBoard } from '../Rooms';
+import { NotesBoard } from '../Notes';
 import { can, type Access } from '@/lib/access';
 
-const TABS = [['planning', 'Planning'], ['messages', 'Messages'], ['equipe', 'Équipe'], ['effectif', 'Effectif'], ['heures', 'Heures'], ['pilotage', 'Pilotage'], ['reglages', 'Réglages']] as const;
+const TABS = [['planning', 'Planning'], ['chambres', 'Chambres'], ['consignes', 'Consignes'], ['messages', 'Messages'], ['equipe', 'Équipe'], ['effectif', 'Effectif'], ['heures', 'Heures'], ['pilotage', 'Pilotage'], ['reglages', 'Réglages']] as const;
 type Tab = (typeof TABS)[number][0];
 const DOT = { marginLeft: 6, background: 'var(--minus)', color: '#fff', border: 0, minHeight: 20, padding: '0 7px' };
 
-export type Scope = { owner: boolean; name: string; label: string; housekeeping: boolean; access: Access | null; direction: boolean; role: string };
+export type Scope = { owner: boolean; name: string; label: string; housekeeping: boolean; access: Access | null; direction: boolean; role: string; rooms?: boolean };
 
 // Les onglets selon l'accès : la RH n'a ni Effectif, ni Pilotage, ni Réglages ; la comptabilité n'a ni Équipe, ni Effectif, ni Réglages.
 const showTab = (k: Tab, s: Scope) => {
+  if (k === 'chambres') return !!s.rooms;
   if (k === 'reglages') return can.settings(s.access);
   if (k === 'pilotage') return can.costs(s.access);
   if (k === 'effectif') return can.plan(s.access);
@@ -80,6 +83,8 @@ export function Gestion({ orgName, demo, scope }: { orgName: string; demo?: Demo
       <main className="wrap" style={{ paddingTop: 26, paddingBottom: 60 }}>
         <div style={{ padding: '0 max(0px, 0vw)' }}>
           {tab === 'planning' && <Planning start={start} setStart={setStart} goTeam={() => setTab('equipe')} goEffectif={() => setTab('effectif')} focus={focus} setFocus={setFocus} />}
+          {tab === 'chambres' && <RoomsBoard />}
+          {tab === 'consignes' && <NotesBoard />}
           {tab === 'messages' && <Messages split role="manager" />}
           {tab === 'equipe' && <Team />}
           {tab === 'effectif' && <Effectif start={start} setStart={setStart} goTeam={() => setTab('equipe')} goPlanning={(f) => { setStart(mondayOf(f.day)); setTab('planning'); setFocus(f); }} />}

@@ -15,6 +15,8 @@ const GUIDES: Guide[] = [
       ['Savoir qui a vu le planning', 'Après la publication, « 5 sur 9 ont vu le planning » s’affiche en haut du Planning. « Relancer » envoie un rappel à ceux qui ne l’ont pas ouvert.'],
       ['Compléter automatiquement', 'Réglez d’abord Effectif (chambres, couverts ou minimums par poste). Planning → « Compléter automatiquement » : Relève propose des personnes libres, reposées, disponibles et dans leurs heures, et dit pourquoi pour chacune. Pour ce qui reste sans solution, il dit ce qui bloque. Rien n’est publié sans vous.'],
       ['Remplacer quelqu’un au dernier moment', 'Planning → touchez l’horaire de la personne absente → « Trouver un remplaçant ». Relève liste les personnes du poste (et celles qui savent le tenir) libres ce jour-là, avec la raison pour les autres. Cochez et « Prévenir » : elles répondent dans leur appli ; ou « Mettre à sa place » directement après un appel. L’horaire est publié et les deux personnes sont prévenues.'],
+      ['Répartir les chambres (hôtel)', 'Chambres → une seule fois, tapez les numéros (101-120, 201-220…) et mettez les suites en difficulté 2. Chaque matin : « Départs et recouches du jour » (collez les numéros depuis le rapport de votre logiciel hôtelier, le reste du texte est ignoré), puis « Répartir automatiquement ». Chacun reçoit une part selon son temps de service, par étage, et voit ses chambres sur son téléphone. Vous suivez en direct : faites, en cours, bloquées ; touchez une chambre pour la contrôler ou la donner à quelqu’un d’autre.'],
+      ['Cahier de consignes', 'Consignes → « Nouvelle consigne » : pour quel service (Réception, Étages, Maintenance, Toute l’équipe…), un responsable et une date si besoin. « Urgent » prévient tout le service sur son téléphone. Chacun la voit sur son accueil, la prend en charge, répond et la marque terminée : vous êtes prévenu. Rien ne se perd entre le matin, le soir et la nuit.'],
       ['Publier une mission d’extra', 'Planning → « Publier une mission d’extra » : jour, horaire, poste. Les personnes libres sont prévenues ; vous choisissez parmi celles qui se proposent.'],
       ['Ajouter l’équipe', 'Équipe → « Ajouter une personne », ou envoyez le lien d’équipe : chacun remplit sa fiche. Vous pouvez aussi importer un planning Excel, CSV ou PDF depuis le Planning.'],
       ['Compétences', 'Équipe → Modifier une fiche → « Sait aussi tenir » : par exemple une femme de chambre qui peut remplacer la gouvernante. Le planning automatique, les missions, les échanges et les remplacements en tiennent compte.'],
@@ -35,6 +37,8 @@ const GUIDES: Guide[] = [
       ['Faire et publier le planning', 'Comme la direction : Planning → touchez une case → horaire → « Publier ».'],
       ['Absences, échanges, remplacements', 'Les demandes de votre équipe arrivent en haut du Planning : acceptez ou refusez. Pour une absence de dernière minute : touchez l’horaire → « Trouver un remplaçant ».'],
       ['Heures', 'Heures → vérifiez les retards et les oublis de badge, puis validez la semaine.'],
+      ['Gouvernante : les chambres du jour', 'Chambres → entrez les départs et recouches, choisissez qui fait les chambres, « Répartir automatiquement ». Une femme de chambre signale une chambre bloquée (client présent, ne pas déranger, problème technique) : vous êtes prévenue tout de suite. Touchez une chambre faite → « Contrôlée », ou « À refaire ».'],
+      ['Transmettre une consigne', 'Consignes → « Nouvelle consigne ». Pour les équipes du soir et de la nuit, c’est le cahier de transmission : elles la voient en arrivant sur leur accueil.'],
     ],
   },
   {
@@ -42,6 +46,8 @@ const GUIDES: Guide[] = [
     items: [
       ['Voir mon planning', 'Ouvrez Relève : Accueil montre aujourd’hui et le prochain service, Planning la semaine. Sans réseau, le dernier planning ouvert reste affiché (14 jours au plus). Il est effacé du téléphone quand vous vous déconnectez ou quand quelqu’un d’autre se connecte dessus.'],
       ['Être prévenu', 'Profil → « Activer les notifications ». Sur iPhone : d’abord Partager → « Sur l’écran d’accueil », puis ouvrez Relève depuis l’écran d’accueil.'],
+      ['Mes chambres (femme ou valet de chambre)', 'Accueil → « Mes chambres aujourd’hui » : la liste dans l’ordre des étages. Touchez « Faite » après chaque chambre. « Bloquée » si vous ne pouvez pas entrer (client présent, ne pas déranger…) : la gouvernante est prévenue.'],
+      ['Les consignes', 'Accueil → Consignes : ce que les autres équipes vous transmettent. « Je m’en occupe », répondez, puis « Terminée ». Vous pouvez aussi en laisser une (« Laisser une consigne »).'],
       ['Pointer', 'Sur la tablette de la badgeuse, tapez votre code à 4 chiffres (Profil le rappelle) : arrivée, pause, départ.'],
       ['Demander une absence', 'Planning → « Demander une absence » : congés, RTT, arrêt maladie… Votre responsable répond dans l’appli.'],
       ['Dire quand je ne peux pas travailler', 'Planning → Mes disponibilités : un jour précis ou chaque semaine, toute la journée ou des heures.'],

@@ -3,7 +3,8 @@ import { buildContract, contractTitle } from './contracts';
 import { tx } from './db';
 import { ensureDefaults } from './messages';
 import { UserError } from './http';
-import { addDays, DEFAULT_PRESETS, mondayOf, shortDay, today, weekLabel } from './util';
+import { addDays, DEFAULT_PRESETS, mondayOf, shiftMinutes, shortDay, today, weekLabel } from './util';
+import { distribute } from './rooms';
 
 export type DemoKind = 'hotel' | 'restaurant';
 
@@ -18,6 +19,8 @@ type Cfg = {
   askAbsence?: { who: string; code: string; from: number; days: number; note: string };
   lastWeek: Record<string, string>; seen: string[]; leads: Record<string, string[]>; cost: Record<string, number>;
   partTime: Record<string, number>; minor?: string; ca: number[]; ratio: number;
+  // Cahier de consignes : [service, titre, détails, auteur, urgent, terminée, réponse (auteur, texte)].
+  notes?: [string, string, string, string, boolean, boolean, [string, string] | null][];
   // Compétences : d'autres postes que la personne sait tenir.
   skills?: Record<string, string[]>;
   // Un second établissement du même groupe, pour comparer (Pilotage) : [nom, poste, semaine type, coût horaire].
@@ -58,6 +61,12 @@ const HOTEL: Cfg = {
   cost: { 'Inès Morel': 17.5, 'Chloé Martin': 16.8, 'Mehdi Saïdi': 17.9, 'Hugo Perrin': 18.4, 'Samir Belaïd': 18.6, 'Awa Diallo': 21, 'Léa Fontaine': 16.2, 'Fatou Camara': 24, 'Nora Petit': 16.2, 'Thomas Girard': 28.5 },
   partTime: { 'Samir Belaïd': 15 },
   skills: { 'Léa Fontaine': ['Réception'], 'Mehdi Saïdi': ['Étages'] },
+  notes: [
+    ['Étages', 'Chambre 204 : fuite sous le lavabo, ne pas la louer avant réparation', 'Le client a été changé de chambre (vers la 208).', 'Chloé Martin', true, false, ['Awa Diallo', 'Technicien appelé, il passe demain à 9 h.']],
+    ['Réception', 'Chambre 305 : client fidèle, réveil à 6 h 30 et taxi à 7 h', 'Taxi réservé chez G7, confirmation n° 4471.', 'Hugo Perrin', false, false, null],
+    ['Toute l’équipe', 'Inventaire du linge vendredi à 15 h', '20 minutes, lingerie du sous-sol.', 'Karim Benali', false, false, null],
+    ['Direction', 'Facture de la blanchisserie à vérifier (draps en plus)', '', 'Awa Diallo', false, true, ['Karim Benali', 'Vérifiée, c’était bien 40 draps de plus pour le groupe.']],
+  ],
   sister: {
     org: 'Hôtel Sérénade Opéra', city: 'Paris',
     team: [['Lina Barbier', 'Réception', 'MMRRMMS', 17.4], ['Omar Haddou', 'Réception', 'SSMMRRM', 17.9], ['Rose Lambert', 'Réception', 'NNRRNNN', 18.6],
@@ -123,6 +132,11 @@ const RESTAURANT: Cfg = {
   },
   partTime: { 'Chloé Martin': 21, 'Léo Petit': 20, 'Kofi Mensah': 16 },
   skills: { 'Kévin Moreau': ['Serveur', 'Bar'], 'Yanis Haddad': ['Serveur'], 'Amine Bensaïd': ['Plongeur'] },
+  notes: [
+    ['Serveur', 'Table 12 à 20 h : anniversaire, le gâteau est en chambre froide', 'Bougies dans le tiroir du bar. Prévenir la cuisine au dessert.', 'Nadia Belkacem', false, false, null],
+    ['Cuisinier', 'Livraison du poisson demain à 9 h', 'Vérifier les températures à la réception de la livraison.', 'Julien Roche', false, false, ['Mamadou Sy', 'Je m’en occupe, je serai là à 8 h 45.']],
+    ['Toute l’équipe', 'Lave-vaisselle : ne plus utiliser le programme long', 'Le technicien passe jeudi.', 'Marc Lefèvre', true, false, null],
+  ],
   sister: {
     org: 'Café Sérénade', city: 'Paris',
     team: [['Elsa Garnier', 'Manager', 'CCRRCCM', 21.5], ['Bilal Cherif', 'Serveur', 'MMCRRCS', 16.9], ['Jade Fabre', 'Serveur', 'RRSSCMC', 16.9],
@@ -392,6 +406,59 @@ export async function createDemo(kind: DemoKind = 'hotel') {
       }
       await c.query('update orgs set ratio_target = $1 where id = $2', [cfg.ratio, org2]);
       await clocks(org2);
+    }
+
+    // Hôtel : les chambres, et celles du jour réparties entre les personnes des étages au planning (certaines déjà faites).
+    if (kind === 'hotel') {
+      const nums = [1, 2, 3, 4].flatMap((f) => Array.from({ length: 12 }, (_, i) => `${f}${String(i + 1).padStart(2, '0')}`));
+      const rid: Record<string, string> = {};
+      for (const n of nums) rid[n] = (await c.query('insert into rooms(org_id, number, floor, weight) values ($1, $2, $3, $4) returning id', [org, n, n[0], n.endsWith('12') ? 2 : 1])).rows[0].id;
+      const occ = (await c.query<{ departs: number; recouches: number }>('select departs, recouches from occupancy where org_id = $1 and day = $2', [org, t0])).rows[0] || { departs: 10, recouches: 12 };
+      // Réparties sur les quatre étages, départs et recouches mélangés (la part de départs suit les chiffres du jour).
+      // Pas plus de chambres que ce que l'équipe des étages du jour peut faire (environ 32 min par chambre en moyenne).
+      const hkMin = (await c.query<{ m: number }>(
+        `select coalesce(sum(greatest(0, extract(epoch from (d_end::time - d_start::time)) / 60 - 30)), 0)::int as m from shifts s join users u on u.id = s.user_id
+          where s.org_id = $1 and s.day = $2 and s.d_on and (u.poste = 'Étages' or 'Étages' = any(u.skills)) and d_end > d_start`, [org, t0])).rows[0]?.m || 0;
+      const total = Math.min(nums.length, occ.departs + occ.recouches, Math.max(6, Math.floor(hkMin / 40)));
+      const items = Array.from({ length: total }, (_, j) => {
+        const n = nums[Math.floor((j * nums.length) / total)];
+        return { id: rid[n], number: n, floor: n[0], kind: (j * 37 + 11) % 100 < (occ.departs / Math.max(1, total)) * 100 ? 'depart' as const : 'recouche' as const, weight: n.endsWith('12') ? 2 : 1 };
+      });
+      for (const it of items) await c.query('insert into room_days(org_id, room_id, day, kind) values ($1, $2, $3, $4)', [org, it.id, t0, it.kind]);
+      await c.query(`update occupancy set departs = $3, recouches = $4 where org_id = $1 and day = $2`, [org, t0, items.filter((x) => x.kind === 'depart').length, items.filter((x) => x.kind === 'recouche').length]);
+      const hkStaff = (await c.query<{ user_id: string; d_start: string; d_end: string }>(
+        `select s.user_id, s.d_start, s.d_end from shifts s join users u on u.id = s.user_id where s.org_id = $1 and s.day = $2 and s.d_on and (u.poste = 'Étages' or 'Étages' = any(u.skills)) and (u.hire_date is null or u.hire_date <= $2)`, [org, t0])).rows;
+      if (hkStaff.length) {
+        const plan = distribute(items, hkStaff.map((x) => ({ id: x.user_id, minutes: shiftMinutes(x.d_start, x.d_end) - 30 })), { depart: 35, recouche: 20 });
+        const seenBy = new Map<string, number>();
+        // Seuls ceux dont le service a commencé ont déjà fait des chambres.
+        const nowHm = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' }).format(new Date());
+        const started = new Set(hkStaff.filter((x) => x.d_start <= nowHm).map((x) => x.user_id));
+        for (const it of items) {
+          const who = plan.get(it.id)!;
+          const k = (seenBy.get(who) || 0) + 1; seenBy.set(who, k);
+          // Les premières chambres de chacun sont faites (la toute première contrôlée), une est bloquée.
+          const status = !started.has(who) ? 'todo' : k <= 3 ? 'done' : k === 4 && who === hkStaff[0].user_id ? 'blocked' : k === 4 ? 'doing' : 'todo';
+          await c.query(`update room_days set assignee = $1, status = $2, note = $3, started_at = case when $2 <> 'todo' then now() - interval '2 hours' end,
+                           done_at = case when $2 = 'done' then now() - make_interval(mins => $4::int) end, checked_at = case when $5 then now() - interval '20 minutes' end, checked_by = case when $5 then $6::uuid end
+                         where room_id = $7 and day = $8`,
+            [who, status, status === 'blocked' ? 'Ne pas déranger' : '', 90 - k * 20, k === 1 && status === 'done', manager, it.id, t0]);
+        }
+      }
+    }
+    // Cahier de consignes : quelques transmissions en cours entre les équipes.
+    for (const [i, [service, title, body, author, urgent, done, reply]] of (cfg.notes || []).entries()) {
+      const by = author === 'Karim Benali' ? manager : ids[author];
+      const n = (await c.query(`insert into notes(org_id, service, title, body, author_id, urgent, status, done_by, done_at, created_at)
+                                values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() - make_interval(hours => $10::int)) returning id`,
+        [org, service, title, body, by, urgent, done ? 'done' : 'todo', done ? manager : null, done ? new Date() : null, 2 + i * 5])).rows[0].id;
+      await c.query('insert into note_reads(note_id, user_id) values ($1, $2) on conflict do nothing', [n, by]);
+      if (reply) {
+        const rb = reply[0] === 'Karim Benali' ? manager : ids[reply[0]];
+        await c.query(`insert into note_comments(note_id, user_id, body, created_at) values ($1, $2, $3, now() - interval '1 hour')`, [n, rb, reply[1]]);
+        await c.query('insert into note_reads(note_id, user_id) values ($1, $2) on conflict do nothing', [n, rb]);
+        if (!done) await c.query(`update notes set status = 'doing', assignee_id = $2 where id = $1`, [n, rb]);
+      }
     }
 
     if (cfg.askAbsence) {
