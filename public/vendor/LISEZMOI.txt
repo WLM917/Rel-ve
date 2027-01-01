@@ -1,0 +1,4 @@
+Lecteurs de fichiers chargés par « Importer un planning », servis par Relève (pas de site tiers au moment de l'import).
+- xlsx.full.min.js : SheetJS 0.18.5 (npm « xlsx »), licence Apache-2.0 — lit les fichiers Excel et ODS.
+- pdf.min.js, pdf.worker.min.js : PDF.js 3.11.174 (npm « pdfjs-dist »), Mozilla, licence Apache-2.0 — lit le texte des PDF.
+Fichiers copiés tels quels depuis les paquets npm.

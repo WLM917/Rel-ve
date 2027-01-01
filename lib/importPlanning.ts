@@ -9,6 +9,8 @@ export type ImportResult = {
   codes: Record<string, number>;
   unknown: { name: string; day: string; text: string }[];
   shiftCount: number;
+  /** Lignes avec un nom mais sans aucun horaire, repos ni absence : pas importées, montrées dans l'aperçu. */
+  skipped: string[];
   error?: string;
 };
 
@@ -89,7 +91,7 @@ export function nameKey(name: string) {
 
 /** Lit le tableau : la ligne d'en-tête est celle qui a le plus de dates ; la première colonne est le nom. */
 export function parsePlanning(rows: string[][], todayIso: string): ImportResult {
-  const empty: ImportResult = { people: [], dates: [], codes: {}, unknown: [], shiftCount: 0 };
+  const empty: ImportResult = { people: [], dates: [], codes: {}, unknown: [], shiftCount: 0, skipped: [] };
   let head = -1, best = 0;
   rows.slice(0, 30).forEach((r, i) => {
     const n = r.filter((c) => parseDate(c, todayIso)).length;
@@ -105,6 +107,7 @@ export function parsePlanning(rows: string[][], todayIso: string): ImportResult 
   const people: ImportPerson[] = [];
   const codes: Record<string, number> = {};
   const unknown: ImportResult['unknown'] = [];
+  const skipped: string[] = [];
   let shiftCount = 0;
   for (const r of rows.slice(head + 1)) {
     const name = (r[nCol] || '').replace(/\s+/g, ' ').trim();
@@ -128,8 +131,9 @@ export function parsePlanning(rows: string[][], todayIso: string): ImportResult 
       }
       bad.push({ name, day, text });
     });
-    // Une ligne sans aucune case reconnue (ex. « TO 527 567… ») n'est pas une personne.
-    // Une ligne avec un nom et les colonnes du tableau peut être une personne sans service planifié (ex. planning à confirmer).\n    if (!seen && r.length <= nCol + 1) continue;
+    // Une ligne sans aucune case reconnue n'est pas importée : un total (« TO 527 567… »), un titre de section (« ÉTAGES »)…
+    // Si elle n'a que des cases vides, c'est peut-être une personne sans horaire : son nom est montré dans l'aperçu.
+    if (!seen) { if (!bad.length && !skipped.includes(name)) skipped.push(name.slice(0, 80)); continue; }
     unknown.push(...bad);
     const poste = posteCol >= 0 ? (r[posteCol] || '').trim().slice(0, 40) : '';
     const same = people.find((p) => nameKey(p.name) === nameKey(name));
@@ -137,7 +141,7 @@ export function parsePlanning(rows: string[][], todayIso: string): ImportResult 
     else people.push({ name: name.slice(0, 80), ...(poste ? { poste } : {}), cells });
   }
   if (!people.length) return { ...empty, dates, error: 'Aucune personne trouvée : la première colonne doit contenir les noms.' };
-  return { people, dates, codes, unknown, shiftCount };
+  return { people, dates, codes, unknown, shiftCount, skipped };
 }
 
 /** Un nom de service d'après l'heure de début, si l'horaire n'est pas un des vôtres. */

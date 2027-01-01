@@ -55,6 +55,13 @@ async function allowedIds(c: Ctx) {
   return rows.filter((r) => sees(c, r)).map((r) => r.id);
 }
 
+// Historique des changements (Pilotage) : qui a fait quoi, pour qui. Une écriture manquée ne bloque jamais l'action elle-même.
+async function audit(c: Ctx, e: { type: string; summary: string; target?: string | null; day?: string | null; before?: string; after?: string }) {
+  await q(`insert into planning_audit(org_id, actor_id, target_user_id, event_type, event_day, summary, before_value, after_value)
+           values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [c.org, c.u.id, e.target ?? null, e.type, e.day ?? null, e.summary.slice(0, 200), (e.before || '').slice(0, 2000), (e.after || '').slice(0, 2000)]).catch(() => 0);
+}
+
 function leadFields(b: any) {
   const lead = b.lead === true;
   const raw: string[] = lead && Array.isArray(b.leadPostes) ? b.leadPostes.map((p: unknown) => str(p, 40)).filter(Boolean) : [];
@@ -707,6 +714,7 @@ export const POST = guard(async (req) => {
             and not (u.contract = 'interim' and (s.day + 7 > u.mission_end or s.day + 7 < u.mission_start))
             and not (u.hire_date is not null and s.day + 7 < u.hire_date)
          returning id`, [org, start, end, await allowedIds(c)]);
+      if (r.length) await audit(c, { type: 'week-copied', day: addDays(start, 7), summary: `Semaine copiée · ${r.length} horaires vers la semaine ${weekLabel(addDays(start, 7))}` });
       return ok({ copied: r.length });
     }
 
@@ -978,7 +986,11 @@ export const POST = guard(async (req) => {
       notOtherLead(c, e);
       if (!isDate(b.day)) throw new UserError('Jour invalide.');
       const code = str(b.code, 12).toUpperCase();
-      if (!code) { await q('delete from absences where user_id = $1 and day = $2', [e.id, b.day]); return ok(); }
+      if (!code) {
+        const was = await one<{ code: string }>('delete from absences where user_id = $1 and day = $2 returning code', [e.id, b.day]);
+        if (was) await audit(c, { type: 'absence-removed', target: e.id, day: b.day, summary: `Absence retirée · ${e.name}`, before: `${shortDay(b.day)} : ${absLabel(was.code)}` });
+        return ok();
+      }
       if (!/^[\p{L}]{1,12}$/u.test(code)) throw new UserError('Un code en lettres, 12 au plus (ex. CP).');
       await tx(async (k) => {
         await k.query('delete from shifts where user_id = $1 and day = $2 and not p_on', [e.id, b.day]);
@@ -986,6 +998,7 @@ export const POST = guard(async (req) => {
         await k.query(`insert into absences(org_id, user_id, day, code) values ($1, $2, $3, $4)
                        on conflict (user_id, day) do update set code = excluded.code`, [org, e.id, b.day, code]);
       });
+      await audit(c, { type: 'absence-set', target: e.id, day: b.day, summary: `Absence marquée · ${e.name}`, after: `${shortDay(b.day)} : ${absLabel(code)}` });
       return ok();
     }
 
@@ -1041,6 +1054,7 @@ export const POST = guard(async (req) => {
         if (rules) await k.query('update orgs set cover_rules = $1 where id = $2', [JSON.stringify(rules), org]);
         return { gone, housekeeping: (hk || splitPostes(o.housekeeping_poste)).join(', ') };
       });
+      await audit(c, { type: 'postes-changed', summary: `Poste changé · ${people.length} ${people.length > 1 ? 'personnes' : 'personne'}`, before: olds.join(', '), after: poste });
       return ok({ changed: people.length, poste, ...out });
     }
 
@@ -1074,6 +1088,8 @@ export const POST = guard(async (req) => {
         return n;
       });
       await sendPush([e.id], { title, body, url: '/espace#planning' }, originOf(req)).catch(() => 0);
+      await audit(c, { type: approve ? 'absence-approved' : 'absence-refused', target: e.id, day: r.day_from,
+        summary: `Demande d'absence ${approve ? 'acceptée' : 'refusée'} · ${e.name}`, after: `${label} ${rangeText(r.day_from, r.day_to)}${answer ? ` — « ${answer} »` : ''}` });
       return ok({ approved: approve, days: days.length, removed });
     }
 
@@ -1122,11 +1138,10 @@ export const POST = guard(async (req) => {
         const aUser: string[] = [], aDay: string[] = [], aCode: string[] = [];
         for (const r of rows) {
           let u = byKey.get(nameKey(r.name));
-          if (u) {
-            matched++;
-            // Lorsqu'un poste par défaut est indiqué à l'import, il s'applique aussi aux personnes déjà présentes.
-            if (defPoste) await k.query('update users set poste = $1 where id = $2 and org_id = $3', [defPoste, u.id, org]);
-          } else {
+          // Déjà dans l'équipe : son poste ne change pas (le poste de l'import ne sert qu'aux nouvelles personnes ;
+          // pour changer le poste de plusieurs personnes, c'est « Changer des postes » dans Équipe).
+          if (u) matched++;
+          else {
             const ins = await k.query(
               `insert into users(org_id, role, name, poste, contract, weekly_hours, invite_token, badge_pin)
                values ($1, 'employee', $2, $3, 'salarie', 35, $4, $5) returning id, name, poste`, [org, r.name, r.poste, newToken(), pin()]);
@@ -1166,6 +1181,9 @@ export const POST = guard(async (req) => {
       // Effectif suit le planning importé : services repris, si l'établissement ne les a pas encore réglés.
       const st = await one<{ services: Service[] | null }>('select services from orgs where id = $1', [org]);
       const learned = await learnFromPlanning(org, dates[0], dates[dates.length - 1], { services: !st?.services });
+      await audit(c, { type: 'planning-imported', day: dates[0],
+        summary: `Planning importé · ${rows.length} personnes, du ${dayMonth(dates[0])} au ${dayMonth(dates[dates.length - 1])}`,
+        after: `${res.shifts} horaires, ${res.absences} absences${res.created ? `, ${res.created} nouvelles personnes` : ''}${publish ? ', publiés' : ', à publier'}` });
       return ok({ ...res, first: dates[0], published: publish, learned });
     }
 

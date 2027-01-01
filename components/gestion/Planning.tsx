@@ -265,6 +265,9 @@ function ImportPanel({ close, done }: any) {
   const [sheetName, setSheetName] = useState('');
   const [poste, setPoste] = useState('');
   const [publish, setPublish] = useState(true);
+  // Pendant la lecture d'un fichier (un PDF scanné peut prendre une minute), et ce qu'il faut vérifier ensuite.
+  const [reading, setReading] = useState('');
+  const [warn, setWarn] = useState('');
   const [team, setTeam] = useState<Set<string> | null>(null);
   const [showNames, setShowNames] = useState(false);
   const a = useAction();
@@ -287,17 +290,20 @@ function ImportPanel({ close, done }: any) {
       setWorkbook(null); setSheets([]); setSheetName('');
       setFile(f.name); setText(t); return;
     }
-    const loadScript = (src: string) => new Promise<void>((resolve, reject) => {
+    setWarn('');
+    // Les lecteurs Excel et PDF sont servis par Relève (public/vendor) ; l'OCR, rarement utile, vient d'un CDN, version figée et vérifiée.
+    const loadScript = (src: string, integrity?: string) => new Promise<void>((resolve, reject) => {
       const existing = document.querySelector(`script[src="${src}"]`) as HTMLScriptElement | null;
       if (existing?.dataset.loaded === 'yes') return resolve();
       const script = existing || document.createElement('script');
+      if (integrity) { script.integrity = integrity; script.crossOrigin = 'anonymous'; }
       script.src = src;
       script.onload = () => { script.dataset.loaded = 'yes'; resolve(); };
       script.onerror = () => reject(new Error('Impossible de charger le lecteur de fichier.'));
       if (!existing) document.head.appendChild(script);
     });
     if (ext === 'xlsx' || ext === 'xls' || ext === 'xlsm' || ext === 'xlsb' || ext === 'ods') {
-      await loadScript('https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js');
+      await loadScript('/vendor/xlsx.full.min.js');
       const XLSX = (window as any).XLSX;
       if (!XLSX) throw new Error('Lecteur Excel indisponible.');
       const book = XLSX.read(buf, { type: 'array', cellDates: false });
@@ -311,10 +317,10 @@ function ImportPanel({ close, done }: any) {
     }
     if (ext === 'pdf') {
       setWorkbook(null); setSheets([]); setSheetName('');
-      await loadScript('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+      await loadScript('/vendor/pdf.min.js');
       const pdfjs = (window as any).pdfjsLib;
       if (!pdfjs) throw new Error('Lecteur PDF indisponible.');
-      pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdf.worker.min.js';
       const pdf = await pdfjs.getDocument({ data: new Uint8Array(buf) }).promise;
       // Reconstituer le vrai tableau PDF à partir des coordonnées des dates.
       // L'extraction linéaire PDF.js mélangeait les cellules et pouvait perdre les
@@ -331,60 +337,63 @@ function ImportPanel({ close, done }: any) {
         const content = await page.getTextContent();
         const rawItems = content.items
           .filter((x: any) => typeof x.str === 'string' && x.str.trim())
-          .map((x: any) => ({ x: x.transform[4], y: x.transform[5], text: x.str.trim() }));
+          .map((x: any) => ({ x: x.transform[4], y: x.transform[5], w: x.width || 0, text: x.str.trim() }));
         const dateItems = rawItems
           .map((x: any) => ({ ...x, date: parseDate(x.text, today()) }))
           .filter((x: any) => x.date)
           .sort((a: any, b: any) => a.x - b.x);
-        // Une page de continuation sans son en-tête ne peut pas être alignée sûrement.
-        if (dateItems.length < 28) continue;
+        // Une page sans ligne de dates (légende, page de suite sans en-tête) ne peut pas être alignée sûrement.
+        if (dateItems.length < 5) continue;
         pagesWithDateHeader++;
-        const dateXs = dateItems.map((x: any) => x.x);
+        // Le milieu de chaque date sert de repère de colonne ; la ligne des dates, de repère du haut du tableau.
+        const colX = dateItems.map((x: any) => x.x + x.w / 2);
+        const left = dateItems[0].x;
         const headerY = dateItems.reduce((sum: number, x: any) => sum + x.y, 0) / dateItems.length;
-        const ignoredLabels = /^(TO|JANVIER|LUNDI|MARDI|MERCREDI|JEUDI|VENDREDI|SAMEDI|DIMANCHE)$/i;
-        const nameItems = rawItems
-          .filter((x: any) => x.x < dateXs[0] - 18 && x.y < headerY - 8 &&
-            /\p{L}/u.test(x.text) && !ignoredLabels.test(x.text))
-          .sort((a: any, b: any) => b.y - a.y);
-        const nameRows: { y: number; name: string }[] = [];
-        for (const item of nameItems) {
-          let row = nameRows.find((v) => Math.abs(v.y - item.y) <= 3);
-          if (!row) { row = { y: item.y, name: '' }; nameRows.push(row); }
-          row.name += (row.name ? ' ' : '') + item.text;
+        // Les étiquettes de gauche (noms, mais aussi « TO », la ligne des totaux) : une par ligne du tableau.
+        const lines: { y: number; name: string }[] = [];
+        for (const item of rawItems.filter((x: any) => x.x + x.w < left - 6 && x.y < headerY - 4 && /\p{L}/u.test(x.text)).sort((a: any, b: any) => b.y - a.y)) {
+          let line = lines.find((v) => Math.abs(v.y - item.y) <= 3);
+          if (!line) { line = { y: item.y, name: '' }; lines.push(line); }
+          line.name += (line.name ? ' ' : '') + item.text;
         }
-        nameRows.sort((a, b) => b.y - a.y);
+        lines.sort((a, b) => b.y - a.y);
         if (!headerWritten) {
           tableRows.push(['Nom', ...dateItems.map((x: any) => x.text)]);
           headerWritten = true;
         }
-        for (let ri = 0; ri < nameRows.length; ri++) {
-          const current = nameRows[ri];
-          const nextY = nameRows[ri + 1]?.y ?? -Infinity;
-          const values: string[][] = Array.from({ length: dateItems.length }, () => []);
+        const ignored = /^(TO|TOTAL|JANVIER|F[ÉE]VRIER|MARS|AVRIL|MAI|JUIN|JUILLET|AO[ÛU]T|SEPTEMBRE|OCTOBRE|NOVEMBRE|D[ÉE]CEMBRE|LUNDI|MARDI|MERCREDI|JEUDI|VENDREDI|SAMEDI|DIMANCHE)$/i;
+        lines.forEach((line, k) => {
+          // Une ligne du tableau va à mi-chemin de ses voisines : un horaire écrit sur deux lignes (« 6h30- » au-dessus de « 14h30 »)
+          // reste entier, sans déborder sur la personne suivante.
+          const up = k > 0 ? (lines[k - 1].y + line.y) / 2 : headerY - 4;
+          const down = k + 1 < lines.length ? (line.y + lines[k + 1].y) / 2 : line.y - (k > 0 ? (lines[k - 1].y - line.y) / 2 : 14);
+          if (ignored.test(line.name.trim())) return;
+          const cells: { x: number; y: number; text: string }[][] = colX.map(() => []);
           for (const item of rawItems) {
-            if (item.y > current.y + 3 || item.y <= nextY + 3 || item.x < dateXs[0] - 18) continue;
+            if (item.y > up || item.y <= down || item.x < left - 10) continue;
+            const cx = item.x + item.w / 2;
             let col = 0, distance = Infinity;
-            dateXs.forEach((x: number, i: number) => {
-              const d = Math.abs(item.x - x);
-              if (d < distance) { distance = d; col = i; }
-            });
-            if (distance <= 17) values[col].push(item.text);
+            colX.forEach((x: number, i: number) => { const dd = Math.abs(cx - x); if (dd < distance) { distance = dd; col = i; } });
+            if (distance <= 20) cells[col].push(item);
           }
-          const cells = values.map((parts) => {
-            const unique = parts.map((v) => v.trim()).filter(Boolean).filter((v, i, all) => all.indexOf(v) === i);
-            return unique.join(' ').replace(/(\b\d{1,2}H-\d{1,2}H\b)(?: \1)+/gi, '$1');
-          });
-          tableRows.push([current.name.replace(/\s+/g, ' ').trim(), ...cells]);
-        }
+          // Dans une case : de haut en bas, puis de gauche à droite ; « 6h30- 14h30 » devient « 6h30-14h30 ».
+          const texts = cells.map((parts) => parts.sort((a, b) => b.y - a.y || a.x - b.x).map((v) => v.text).join(' ').replace(/\s*-\s*/g, '-').trim());
+          tableRows.push([line.name.replace(/\s+/g, ' ').trim(), ...texts]);
+        });
       }
       const t = tableRows.map((r) => r.join('\t')).join('\n');
       // Certains plannings sont des scans (image dans le PDF) : PDF.js ne trouve alors aucun texte.
       const textImport = parsePlanning(parseTable(t), today());
-      // Ne jamais valider silencieusement un PDF dont une page de planning a été ignorée.
-      if (!textImport.error && pagesWithDateHeader === pdf.numPages) {
-        setPoste('Gouvernante'); setFile(f.name); setText(t); return;
+      // Le texte du PDF suffit : on ne passe pas à l'OCR. Une page sans ligne de dates est signalée, jamais ignorée en silence.
+      if (!textImport.error && pagesWithDateHeader > 0) {
+        if (pagesWithDateHeader < pdf.numPages) {
+          const n = pdf.numPages - pagesWithDateHeader;
+          setWarn(`${n} page${n > 1 ? 's' : ''} du PDF sans ligne de dates ${n > 1 ? 'n’ont' : 'n’a'} pas été lue${n > 1 ? 's' : ''} (légende ou page de suite). Vérifiez dans l’aperçu que tout le monde est là.`);
+        }
+        setFile(f.name); setText(t); return;
       }
-      await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js');
+      setReading('PDF scanné : lecture de l’image (OCR). Cela peut prendre une minute ou deux…');
+      await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js', 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F');
       const Tesseract = (window as any).Tesseract;
       if (!Tesseract) throw new Error('Le lecteur OCR est indisponible.');
       const worker = await Tesseract.createWorker('fra+eng');
@@ -456,7 +465,8 @@ function ImportPanel({ close, done }: any) {
         }
         const ocrText = rows.map((r) => r.map((v) => v || '').join('\t')).join('\n');
         if (parsePlanning(rows, today()).error) throw new Error('Le PDF est bien lu, mais les dates ou les colonnes du tableau restent illisibles. Essayez un PDF plus net ou un Excel.');
-        setPoste('Gouvernante'); setFile(f.name); setText(ocrText); return;
+        setWarn('PDF scanné, lu par OCR : vérifiez bien les noms et les horaires dans l’aperçu.');
+        setFile(f.name); setText(ocrText); return;
       } finally { await worker.terminate(); }
     }
     throw new Error('Format non pris en charge. Utilisez PDF, Excel (XLS, XLSX, XLSM, XLSB), ODS, CSV, TSV ou TXT.');
@@ -472,7 +482,14 @@ function ImportPanel({ close, done }: any) {
           </div>
           <div className="soft small">Depuis un PDF, Excel, ODS ou CSV : une ligne par personne, une colonne par jour. Pour les PDF, vérifiez soigneusement l’aperçu, car la disposition du tableau peut varier. Première colonne : le nom ; en-tête : les dates (1/12, 01/12/2026…). Dans les cases : les horaires (8h-16h, 6h30-14h30), R pour repos, ou un code d’absence (CP, AM…). Une colonne « Poste » est reprise si elle existe.</div>
           <label className="field">Fichier PDF, Excel, ODS, CSV, TSV ou TXT
-            <input className="input" type="file" accept=".pdf,.xlsx,.xls,.xlsm,.xlsb,.ods,.csv,.tsv,.txt,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain" onChange={(e) => { const f = e.target.files?.[0]; if (f) readFile(f).catch(() => a.setErr('Fichier illisible.')); }} />
+            <input className="input" type="file" accept=".pdf,.xlsx,.xls,.xlsm,.xlsb,.ods,.csv,.tsv,.txt,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,text/plain"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                a.setErr(''); setReading('Lecture du fichier…');
+                // Nos messages sont en français ; une erreur technique (en anglais) devient « Fichier illisible ».
+                readFile(f).catch((err) => a.setErr(/[éèàêçô’]|^(Aucune|Impossible|Format|Lecteur|Le )/.test(err?.message || '') ? err.message : 'Fichier illisible.')).finally(() => setReading(''));
+              }} />
           </label>
           {sheets.length > 1 && workbook && <label className="field">Feuille du classeur Excel
             <select className="input" value={sheetName} onChange={(e) => {
@@ -485,6 +502,8 @@ function ImportPanel({ close, done }: any) {
           <label className="field">Ou collez ici les cases copiées depuis Excel (avec la ligne des dates)
             <textarea className="input" rows={4} value={file ? '' : text} placeholder={file ? `Fichier : ${file}` : 'Nom	1/12	2/12…'} onChange={(e) => { setFile(''); setWorkbook(null); setSheets([]); setSheetName(''); setText(e.target.value); }} />
           </label>
+          {reading && <div className="note" role="status">{reading}</div>}
+          {warn && !reading && <div className="small" role="status" style={{ color: 'var(--warn)' }}>{warn}</div>}
           {res?.error && <div className="err" role="alert">{res.error}</div>}
           {res && !res.error && (
             <div className="card line stack" style={{ gap: 6, padding: 12 }}>
@@ -493,6 +512,7 @@ function ImportPanel({ close, done }: any) {
               <div>Du {dayMonth(res.dates[0])} au {dayMonth(res.dates[res.dates.length - 1])} : {res.shiftCount} horaires</div>
               {Object.keys(res.codes).length > 0 && <div>Absences reprises : {Object.entries(res.codes).map(([k, n]) => `${k} (${n})`).join(', ')}</div>}
               {res.unknown.length > 0 && <div className="small" style={{ color: "var(--warn)" }}>{res.unknown.length} {res.unknown.length > 1 ? 'cases non comprises seront ignorées' : 'case non comprise sera ignorée'} : {res.unknown.slice(0, 4).map((u) => `${u.name} le ${dayMonth(u.day)} « ${u.text} »`).join(', ')}{res.unknown.length > 4 ? '…' : ''}</div>}
+              {res.skipped.length > 0 && <div className="small mute">{res.skipped.length} {res.skipped.length > 1 ? 'lignes' : 'ligne'} sans aucun horaire, repos ni absence, pas {res.skipped.length > 1 ? 'importées' : 'importée'} : {res.skipped.slice(0, 6).join(', ')}{res.skipped.length > 6 ? '…' : ''}. Si c’est une personne, ajoutez-la dans Équipe.</div>}
               <div className="small">Pour ces personnes, les jours du fichier remplacent ce qui est déjà au planning.</div>
               <button type="button" className="btn small" style={{ alignSelf: 'flex-start' }} onClick={() => setShowNames(!showNames)}>{showNames ? 'Cacher les noms' : 'Voir les noms'}</button>
               {showNames && <div className="small">{res.people.map((p) => p.name + (team && !team.has(nameKey(p.name)) ? ' (nouveau)' : '')).join(', ')}</div>}
