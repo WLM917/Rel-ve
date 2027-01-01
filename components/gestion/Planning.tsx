@@ -625,6 +625,7 @@ function AbsRequests({ list, reload }: { list: any[]; reload: () => Promise<void
             <span className="abs-tag">{r.label}</span> {rangeText(r.from, r.to)} · {r.days} jour{r.days > 1 ? 's' : ''}
           </div>
           {r.note && <div className="soft small">« {r.note} »</div>}
+          {r.leave && <div className="small" style={{ color: r.leave.balance - r.leave.planned < r.ouvrables ? 'var(--warn)' : 'var(--soft)' }}>Congés payés : {String(r.leave.balance).replace('.', ',')} j de solde{r.leave.planned ? `, dont ${r.leave.planned} déjà posé${r.leave.planned > 1 ? 's' : ''}` : ''} ; cette demande en compte {r.ouvrables} (jours ouvrables).{r.leave.balance - r.leave.planned < r.ouvrables ? ' C’est plus que ce qui reste.' : ''}</div>}
           {r.planned > 0 && <div className="small" style={{ color: 'var(--warn)' }}>{r.planned} horaire{r.planned > 1 ? 's' : ''} prévu{r.planned > 1 ? 's' : ''} ces jours-là : si vous acceptez, {r.planned > 1 ? 'ils seront retirés' : 'il sera retiré'} (à publier ensuite).</div>}
           <input className="input" aria-label={`Réponse à ${r.name}`} placeholder="Un mot pour la personne (facultatif)" maxLength={300}
             value={answer[r.id] || ''} onChange={(e) => setAnswer({ ...answer, [r.id]: e.target.value })} />

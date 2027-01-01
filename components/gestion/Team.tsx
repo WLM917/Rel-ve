@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { dayMonth, today } from '@/lib/util';
+import { dayMonth, fmtDay, today } from '@/lib/util';
 import { ROLES } from '@/lib/roles';
 import { api, CopyButton, useAction } from '../ui';
 import { Dossier } from './Dossier';
@@ -177,7 +177,8 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
         </div>
       )}
       <div className="row between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
-        <div><h3>{p.name}</h3><div className="mute small">{p.poste || 'Poste non indiqué'} · {String(Number(p.weekly_hours)).replace('.', ',')} h par semaine{p.minor ? ' · moins de 18 ans' : ''}</div></div>
+        <div><h3>{p.name}</h3><div className="mute small">{p.poste || 'Poste non indiqué'} · {String(Number(p.weekly_hours)).replace('.', ',')} h par semaine{p.minor ? ' · moins de 18 ans' : ''}</div>
+          {p.leave && <LeaveLine p={p} locked={locked} reload={reload} />}</div>
         <div className="row" style={{ gap: 6, justifyContent: 'flex-end' }}>
           {p.is_lead && <span className="pill gold">Manager</span>}
           {p.contract === 'interim' ? <span className="pill gold">Intérim</span> : <span className="pill">Salarié</span>}
@@ -418,6 +419,36 @@ function BulkPostes({ list, postes, close, reload }: { list: any[]; postes: stri
       <button type="button" className="btn gold" disabled={a.busy || !ids.length || !poste.trim()} onClick={save}>
         {ids.length ? `Passer ${ids.length} ${ids.length > 1 ? 'personnes' : 'personne'} en « ${poste.trim() || '…'} »` : 'Cochez des personnes'}
       </button>
+    </div>
+  );
+}
+
+/** Le solde de congés payés d'une personne, et le solde de départ à reprendre de la paie. */
+function LeaveLine({ p, locked, reload }: any) {
+  const [open, setOpen] = useState(false);
+  const [base, setBase] = useState(String(p.leave.balance).replace('.', ','));
+  const [at, setAt] = useState(today());
+  const a = useAction();
+  const l = p.leave, n = (x: number) => String(x).replace('.', ',');
+  return (
+    <div className="small" style={{ marginTop: 4 }}>
+      <span className="soft">Congés payés : <b style={{ color: l.balance < 0 ? 'var(--minus)' : 'var(--gold2)' }}>{n(l.balance)} j</b>{l.planned ? ` · ${l.planned} posé${l.planned > 1 ? 's' : ''} à venir` : ''}</span>
+      {!locked && !open && <> · <button type="button" className="linkish" onClick={() => setOpen(true)}>Reprendre le solde de la paie</button></>}
+      {open && (
+        <div className="stack" style={{ gap: 6, marginTop: 6 }}>
+          <div className="mute">Le « reste à prendre » du dernier bulletin de paie, à sa date. Relève ajoute ensuite 2,5 jours par mois et retire les CP posés.</div>
+          <div className="row" style={{ gap: 8 }}>
+            <label className="field" style={{ width: 120 }}>Jours<input className="input" inputMode="decimal" value={base} onChange={(e) => setBase(e.target.value)} /></label>
+            <label className="field" style={{ width: 170 }}>Au<input className="input" type="date" max={today()} value={at} onChange={(e) => setAt(e.target.value)} /></label>
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            <button type="button" className="btn gold small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'cp-base-set', id: p.id, base, at }); setOpen(false); await reload(); })}>Enregistrer</button>
+            <button type="button" className="btn small" onClick={() => setOpen(false)}>Annuler</button>
+          </div>
+          <div className="err" role="alert">{a.err}</div>
+        </div>
+      )}
+      {!open && <div className="mute">Acquis {n(l.acquired)} j{l.base ? ` + solde repris ${n(l.base)} j` : ''} − pris {l.taken} j, depuis le {fmtDay(l.baseAt, { day: 'numeric', month: 'long', year: 'numeric' })}. Indicatif : la paie fait foi.</div>}
     </div>
   );
 }

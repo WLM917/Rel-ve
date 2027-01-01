@@ -2,6 +2,7 @@ import { currentUser, normPoste } from '@/lib/auth';
 import { absCode, absLabel, dayCount, rangeText } from '@/lib/absence';
 import { clashOf, type Unavail } from '@/lib/avail';
 import { samePoste } from '@/lib/staffing';
+import { leaveOf } from '@/lib/leave';
 import { one, q } from '@/lib/db';
 import { counters, PERSON_COLS, type Person } from '@/lib/counter';
 import { sessionsFor } from '@/lib/hours';
@@ -70,6 +71,11 @@ export const GET = guard(async (req) => {
       absences: absences.map((a) => ({ ...a, label: absLabel(a.code) })),
       requests: requests.map((r: any) => ({ ...r, label: absLabel(r.code) })),
       unavail,
+      leave: u.contract === 'interim' ? null : await (async () => {
+        const me = await one<any>('select cp_base, cp_base_at, hire_date, created_at::date as created from users where id = $1', [u.id]);
+        const abs = await q<{ day: string; code: string }>(`select day, code from absences where user_id = $1 and code in ('CP', 'AM', 'CSS')`, [u.id]);
+        return leaveOf({ base: me.cp_base == null ? null : Number(me.cp_base), baseAt: me.cp_base_at, start: me.hire_date || me.created }, abs);
+      })(),
       mySwaps: swaps.filter((w) => w.from_user === u.id || w.to_user === u.id)
         .map((w) => ({ id: w.id, shiftId: w.shift_id, day: w.day, start: w.t_start, end: w.t_end, status: w.status, mine: w.from_user === u.id, from: first(w.from_name), to: first(w.to_name) })),
       offers: swaps.filter((w) => w.status === 'open' && w.from_user !== u.id && samePoste(w.from_poste || '', u.poste || ''))

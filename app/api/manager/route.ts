@@ -13,6 +13,7 @@ import { covers, defaultServices, MAX_SERVICES, samePoste, servicesFrom, sortPos
 import { sendPush } from '@/lib/push';
 import { absLabel, dayCount, daysBetween, rangeText } from '@/lib/absence';
 import { clashOf, unavailOn, unavailText, type Unavail } from '@/lib/avail';
+import { leaveOf, ouvrable } from '@/lib/leave';
 import {
   addDays, cap, contractMinutes, dayMonth, DEFAULT_PRESETS, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
 } from '@/lib/util';
@@ -168,8 +169,10 @@ async function absRequestsOf(c: Ctx) {
             (select count(*)::int from shifts s where s.user_id = r.user_id and s.day between r.day_from and r.day_to and s.d_on) as planned
        from absence_requests r join users u on u.id = r.user_id
       where r.org_id = $1 and r.status = 'pending' and u.active order by r.day_from, r.created_at`, [c.org]);
-  return rows.filter((r) => sees(c, { id: r.user_id, poste: r.poste }) && (c.owner || (r.user_id !== c.u.id && !r.is_lead)))
-    .map((r) => ({ id: r.id, userId: r.user_id, name: r.name, poste: r.poste, code: r.code, label: absLabel(r.code), from: r.day_from, to: r.day_to, days: dayCount(r.day_from, r.day_to), note: r.note, planned: r.planned, createdAt: r.created_at }));
+  const shown = rows.filter((r) => sees(c, { id: r.user_id, poste: r.poste }) && (c.owner || (r.user_id !== c.u.id && !r.is_lead)));
+  const leaves = shown.some((r) => r.code === 'CP') ? await leavesOf(c.org, shown.map((r) => r.user_id)) : new Map();
+  return shown.map((r) => ({ id: r.id, userId: r.user_id, name: r.name, poste: r.poste, code: r.code, label: absLabel(r.code), from: r.day_from, to: r.day_to, days: dayCount(r.day_from, r.day_to),
+    ouvrables: daysBetween(r.day_from, r.day_to).filter(ouvrable).length, note: r.note, planned: r.planned, createdAt: r.created_at, leave: r.code === 'CP' ? leaves.get(r.user_id) || null : null }));
 }
 
 /** Minutes publiées par personne sur les 11 semaines précédentes (pour la moyenne sur 12 semaines). */
@@ -289,8 +292,18 @@ async function team(c: Ctx) {
             (select count(*)::int from documents d where d.user_id = users.id) as docs,
             (select status from contracts k where k.user_id = users.id and k.status <> 'cancelled' order by k.created_at desc limit 1) as contract_status
        from users where org_id = $1 and role = 'employee' and active order by name`, [c.org]);
+  const leaves = await leavesOf(c.org);
   // Le coût horaire et le dossier d'embauche sont réservés à la direction.
-  return rows.filter((r) => sees(c, r)).map((r) => (c.owner ? r : { ...r, hourly_cost: undefined, dpae_at: undefined, dpae_ref: undefined, onboarding: undefined, docs: undefined, contract_status: undefined }));
+  return rows.filter((r) => sees(c, r)).map((r) => ({ ...(c.owner ? r : { ...r, hourly_cost: undefined, dpae_at: undefined, dpae_ref: undefined, onboarding: undefined, docs: undefined, contract_status: undefined }), leave: leaves.get(r.id) || null }));
+}
+
+// Le solde de congés payés de chaque salarié (pas les intérimaires : leurs congés sont payés par l'agence).
+async function leavesOf(orgId: string, ids?: string[]) {
+  const people = await q<any>(`select id, cp_base, cp_base_at, hire_date, created_at::date as created from users
+                                where org_id = $1 and role = 'employee' and active and contract <> 'interim' ${ids ? 'and id = any($2::uuid[])' : ''}`, ids ? [orgId, ids] : [orgId]);
+  const abs = await q<{ user_id: string; day: string; code: string }>(
+    `select user_id, day, code from absences where org_id = $1 and code in ('CP', 'AM', 'CSS') ${ids ? 'and user_id = any($2::uuid[])' : ''}`, ids ? [orgId, ids] : [orgId]);
+  return new Map(people.map((p) => [p.id, leaveOf({ base: p.cp_base == null ? null : Number(p.cp_base), baseAt: p.cp_base_at, start: p.hire_date || p.created }, abs.filter((a) => a.user_id === p.id))]));
 }
 
 /** Reprendre ce que dit le planning : les horaires habituels (pour « Ajouter un horaire ») et les services (Matin, Soir…). */
@@ -1078,6 +1091,18 @@ export const POST = guard(async (req) => {
       });
       await audit(c, { type: 'postes-changed', summary: `Poste changé · ${people.length} ${people.length > 1 ? 'personnes' : 'personne'}`, before: olds.join(', '), after: poste });
       return ok({ changed: people.length, poste, ...out });
+    }
+
+    case 'cp-base-set': {
+      // Le solde de congés payés à une date, repris de la paie (par exemple le « reste à prendre » du dernier bulletin).
+      const e = await employeeOf(c, b.id);
+      notOtherLead(c, e);
+      const base = Number(String(b.base ?? '').replace(',', '.'));
+      if (!Number.isFinite(base) || base < -60 || base > 200) throw new UserError('Un nombre de jours entre -60 et 200.');
+      if (!isDate(b.at) || b.at > today()) throw new UserError('Une date passée ou aujourd’hui.');
+      await q('update users set cp_base = $1, cp_base_at = $2 where id = $3', [Math.round(base * 10) / 10, b.at, e.id]);
+      await audit(c, { type: 'cp-base', target: e.id, summary: `Solde de congés repris · ${e.name}`, after: `${String(base).replace('.', ',')} jours au ${dayMonth(b.at)}` });
+      return ok({ leave: (await leavesOf(org, [e.id])).get(e.id) || null });
     }
 
     case 'swap-decide': {

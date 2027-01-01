@@ -176,6 +176,12 @@ function PlanningEmp({ me, start, setStart }: any) {
       )}
       <div className="mute small">Vous voyez la dernière version publiée par votre responsable.</div>
       {d && <Offers list={d.offers} taken={d.mySwaps.filter((w: any) => !w.mine)} reload={load} />}
+      {d?.leave && (
+        <div className="card row between" style={{ gap: 8 }}>
+          <div><b>Congés payés</b><div className="mute small">Acquis {String(d.leave.acquired).replace('.', ',')} j{d.leave.base ? ` + solde repris ${String(d.leave.base).replace('.', ',')} j` : ''} − pris {d.leave.taken} j. Indicatif : votre bulletin de paie fait foi.</div></div>
+          <div style={{ textAlign: 'right' }}><b className="gold" style={{ fontSize: 24 }}>{String(d.leave.balance).replace('.', ',')} j</b>{d.leave.planned > 0 && <div className="mute small">dont {d.leave.planned} posé{d.leave.planned > 1 ? 's' : ''} à venir</div>}</div>
+        </div>
+      )}
       {d && <AbsenceAsk onSent={load} />}
       {d && <MyRequests list={d.requests} reload={load} />}
       {d && <Availability list={d.unavail} reload={load} />}
