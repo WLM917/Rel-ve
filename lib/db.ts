@@ -269,6 +269,72 @@ create table if not exists planning_audit (
 create index if not exists planning_audit_org_created on planning_audit(org_id, created_at desc);
 create table if not exists join_hits (ip text not null, at timestamptz not null default now());
 create index if not exists join_hits_ip on join_hits(ip, at);
+-- Disponibilités : l'employé indique quand il ne peut pas travailler, chaque semaine (weekday 0 = lundi) ou un jour précis.
+create table if not exists unavailability (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  weekday smallint check (weekday between 0 and 6),
+  day date,
+  t_start text, t_end text,
+  note text not null default '',
+  created_at timestamptz not null default now(),
+  check ((weekday is null) <> (day is null))
+);
+create index if not exists unavailability_user on unavailability(user_id);
+-- Échanges d'horaires : un salarié propose son horaire publié, un collègue du même poste le prend, le responsable valide.
+create table if not exists shift_swaps (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  shift_id uuid not null references shifts(id) on delete cascade,
+  from_user uuid not null references users(id) on delete cascade,
+  to_user uuid references users(id) on delete set null,
+  day date not null, t_start text not null, t_end text not null,
+  note text not null default '',
+  status text not null default 'open',
+  created_at timestamptz not null default now(),
+  taken_at timestamptz, decided_at timestamptz,
+  decided_by uuid references users(id) on delete set null
+);
+create index if not exists shift_swaps_org on shift_swaps(org_id, status, day);
+-- Congés payés : un solde de départ (reprise de la paie) à une date ; le reste se calcule.
+alter table users add column if not exists cp_base numeric;
+alter table users add column if not exists cp_base_at date;
+-- Heures validées par le responsable, semaine par semaine (avec les minutes validées, pour voir un changement après coup).
+create table if not exists hours_validations (
+  org_id uuid not null references orgs(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  week_start date not null,
+  worked_min int not null,
+  validated_by uuid references users(id) on delete set null,
+  validated_at timestamptz not null default now(),
+  primary key (user_id, week_start)
+);
+-- Missions d'extras : un horaire à pourvoir, envoyé aux personnes du poste ; elles se proposent, le responsable choisit.
+create table if not exists missions (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  day date not null, t_start text not null, t_end text not null,
+  poste text not null, places int not null default 1, note text not null default '',
+  status text not null default 'open',
+  created_by uuid references users(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists missions_org on missions(org_id, status, day);
+create table if not exists mission_applicants (
+  mission_id uuid not null references missions(id) on delete cascade,
+  user_id uuid not null references users(id) on delete cascade,
+  status text not null default 'applied',
+  created_at timestamptz not null default now(),
+  primary key (mission_id, user_id)
+);
+-- Plusieurs établissements : les établissements qu'un compte de direction peut ouvrir (l'établissement ouvert est users.org_id).
+create table if not exists org_access (
+  user_id uuid not null references users(id) on delete cascade,
+  org_id uuid not null references orgs(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (user_id, org_id)
+);
 commit;
 `;
 

@@ -4,6 +4,7 @@ import { splitText } from '@/lib/rules';
 import { useCallback, useEffect, useState } from 'react';
 import { balance, cap, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today, TONE } from '@/lib/util';
 import { ABSENCES, rangeText } from '@/lib/absence';
+import { unavailOn, unavailText, unavailWhen, WEEKDAY_NAMES } from '@/lib/avail';
 import { api, Bell, logout, useAction, WeekNav } from './ui';
 import { DemoBarEmployee } from './Demo';
 import { MonDossier } from './MonDossier';
@@ -152,14 +153,19 @@ function PlanningEmp({ me, start, setStart }: any) {
             const abs = d.absences.find((x: any) => x.day === day);
             const list = abs ? [] : d.shifts.filter((s: any) => s.day === day);
             const asked = !abs && d.requests.find((r: any) => r.status === 'pending' && r.day_from <= day && r.day_to >= day);
+            const un = d.unavail.length ? unavailOn(d.unavail, d.unavail[0].user_id, day) : [];
             const out = me.missionEnd && (day > me.missionEnd || day < me.missionStart);
             return (
               <div className="day" key={day}>
                 <div className={`date${day === t ? ' now' : ''}`}><span>{fmtDay(day, { weekday: 'short' })}</span><b>{Number(day.slice(8))}</b></div>
                 <div className="stack" style={{ gap: 2 }}>
                   {abs ? <span><span className="abs-tag">{abs.label}</span></span> : list.length ? list.map((s: any) => (
-                    <div key={s.id} className="row between"><b>{s.start} – {s.end}</b><span className="mute small">{s.label}</span></div>
+                    <div key={s.id} className="stack" style={{ gap: 2 }}>
+                      <div className="row between"><b>{s.start} – {s.end}</b><span className="mute small">{s.label}</span></div>
+                      <SwapLine shift={s} swap={d.mySwaps.find((w: any) => w.shiftId === s.id && w.mine && (w.status === 'open' || w.status === 'taken'))} future={day >= t} reload={load} />
+                    </div>
                   )) : <span className="mute">{out ? 'Hors mission' : 'Repos'}</span>}
+                  {un.length > 0 && <span className="small" style={{ color: 'var(--warn)' }}>Vous avez dit ne pas pouvoir : {un.map(unavailText).join(', ')}</span>}
                   {asked && <span className="small" style={{ color: 'var(--gold2)' }}>{asked.label} demandé · en attente</span>}
                   {day === me.missionEnd && <span className="note small">Dernier jour de mission</span>}
                 </div>
@@ -169,8 +175,10 @@ function PlanningEmp({ me, start, setStart }: any) {
         </div>
       )}
       <div className="mute small">Vous voyez la dernière version publiée par votre responsable.</div>
+      {d && <Offers list={d.offers} taken={d.mySwaps.filter((w: any) => !w.mine)} reload={load} />}
       {d && <AbsenceAsk onSent={load} />}
       {d && <MyRequests list={d.requests} reload={load} />}
+      {d && <Availability list={d.unavail} reload={load} />}
     </>
   );
 }
@@ -378,5 +386,117 @@ function Profil({ me }: { me: Me }) {
       </div>
       <button className="btn" onClick={logout}>Se déconnecter</button>
     </>
+  );
+}
+
+/** Sous un horaire à venir : le proposer aux collègues du même poste, ou voir où en est la proposition. */
+function SwapLine({ shift, swap, future, reload }: any) {
+  const a = useAction();
+  const [asking, setAsking] = useState(false);
+  const [note, setNote] = useState('');
+  if (swap) return (
+    <div className="row" style={{ gap: 8 }}>
+      <span className="small" style={{ color: 'var(--gold2)' }}>{swap.status === 'open' ? 'Proposé à vos collègues' : `${swap.to} le prend · en attente du responsable`}</span>
+      <button type="button" className="btn small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/employee', { action: 'swap-cancel', id: swap.id }); await reload(); })}>Retirer</button>
+      {a.err && <span className="err small">{a.err}</span>}
+    </div>
+  );
+  if (!future) return null;
+  if (!asking) return <div><button type="button" className="btn small" onClick={() => setAsking(true)}>Proposer à un collègue</button></div>;
+  return (
+    <div className="stack" style={{ gap: 6 }}>
+      <input className="input" placeholder="Un mot pour vos collègues (facultatif)" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} />
+      <div className="row" style={{ gap: 8 }}>
+        <button type="button" className="btn gold small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/employee', { action: 'swap-offer', shiftId: shift.id, note }); setAsking(false); await reload(); })}>Proposer cet horaire</button>
+        <button type="button" className="btn small" onClick={() => setAsking(false)}>Annuler</button>
+      </div>
+      <div className="mute small">Vos collègues du même poste sont prévenus. Celui qui le prend le fait valider par votre responsable ; d’ici là, l’horaire reste le vôtre.</div>
+      {a.err && <div className="err small" role="alert">{a.err}</div>}
+    </div>
+  );
+}
+
+/** Les horaires que des collègues du même poste proposent : on peut en prendre un (le responsable valide). */
+function Offers({ list, taken, reload }: { list: any[]; taken: any[]; reload: () => Promise<void> }) {
+  const a = useAction();
+  const mine = taken.filter((w) => w.status === 'taken' || w.status === 'approved' || w.status === 'refused');
+  if (!list.length && !mine.length) return null;
+  const stateOf: Record<string, string> = { taken: 'en attente du responsable', approved: 'validé, c’est maintenant le vôtre', refused: 'refusé par le responsable' };
+  return (
+    <div className="card stack" style={{ gap: 10 }}>
+      <h3>Horaires proposés par vos collègues</h3>
+      {mine.map((w) => (
+        <div key={w.id} className="row between" style={{ gap: 8 }}>
+          <span className="small">{cap(rangeText(w.day, w.day))}, <b>{w.start}–{w.end}</b> (de {w.from}) : {stateOf[w.status]}</span>
+          {w.status === 'taken' && <button type="button" className="btn small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/employee', { action: 'swap-cancel', id: w.id }); await reload(); })}>Le rendre</button>}
+        </div>
+      ))}
+      {list.map((w) => (
+        <div key={w.id} className="stack" style={{ gap: 4, paddingTop: 8, borderTop: '1px solid var(--line)' }}>
+          <div><b>{cap(rangeText(w.day, w.day))}, {w.start}–{w.end}</b> <span className="mute small">· proposé par {w.from}</span></div>
+          {w.note && <div className="soft small">« {w.note} »</div>}
+          <div><button type="button" className="btn gold small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/employee', { action: 'swap-take', id: w.id }); await reload(); })}>Je le prends</button></div>
+        </div>
+      ))}
+      <div className="err" role="alert">{a.err}</div>
+    </div>
+  );
+}
+
+/** Mes disponibilités : quand je ne peux pas travailler, chaque semaine ou un jour précis. Le responsable le voit dans le planning. */
+function Availability({ list, reload }: { list: any[]; reload: () => Promise<void> }) {
+  const a = useAction();
+  const [open, setOpen] = useState(false);
+  const [kind, setKind] = useState<'week' | 'day'>('week');
+  const [weekday, setWeekday] = useState(0);
+  const [day, setDay] = useState('');
+  const [whole, setWhole] = useState(true);
+  const [start, setStart] = useState('18:00');
+  const [end, setEnd] = useState('23:00');
+  const [note, setNote] = useState('');
+  const add = () => a.run(async () => {
+    await api('/api/employee', { action: 'unavail-add', ...(kind === 'week' ? { weekday } : { day }), ...(whole ? {} : { start, end }), note });
+    setOpen(false); setNote(''); setDay('');
+    await reload();
+  });
+  return (
+    <div className="card stack" style={{ gap: 10 }}>
+      <h3>Mes disponibilités</h3>
+      <div className="soft small">Dites quand vous ne pouvez pas travailler (cours, garde d’enfants…). Votre responsable le voit dans le planning ; ce n’est pas une demande d’absence.</div>
+      {list.map((u) => (
+        <div key={u.id} className="row between" style={{ gap: 8 }}>
+          <span className="small"><b>{unavailWhen(u, (x: string) => fmtDay(x, { weekday: 'long', day: 'numeric', month: 'long' }))}</b> : {unavailText(u)}</span>
+          <button type="button" className="btn small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/employee', { action: 'unavail-delete', id: u.id }); await reload(); })}>Retirer</button>
+        </div>
+      ))}
+      {!list.length && !open && <div className="mute small">Disponible tout le temps pour l’instant.</div>}
+      {!open ? <div><button type="button" className="btn small" onClick={() => setOpen(true)}>Ajouter une indisponibilité</button></div> : (
+        <div className="stack" style={{ gap: 8 }}>
+          <div className="chips">
+            <button type="button" className="chip" aria-pressed={kind === 'week'} onClick={() => setKind('week')}>Chaque semaine</button>
+            <button type="button" className="chip" aria-pressed={kind === 'day'} onClick={() => setKind('day')}>Un jour précis</button>
+          </div>
+          {kind === 'week'
+            ? <label className="field">Jour<select className="input" value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>{WEEKDAY_NAMES.map((n, i) => <option key={n} value={i}>Chaque {n}</option>)}</select></label>
+            : <label className="field">Jour<input className="input" type="date" min={today()} value={day} onChange={(e) => setDay(e.target.value)} /></label>}
+          <div className="chips">
+            <button type="button" className="chip" aria-pressed={whole} onClick={() => setWhole(true)}>Toute la journée</button>
+            <button type="button" className="chip" aria-pressed={!whole} onClick={() => setWhole(false)}>Certaines heures</button>
+          </div>
+          {!whole && (
+            <div className="row" style={{ gap: 8 }}>
+              <label className="field" style={{ flex: 1 }}>De<input className="input" type="time" value={start} onChange={(e) => setStart(e.target.value)} /></label>
+              <label className="field" style={{ flex: 1 }}>À<input className="input" type="time" value={end} onChange={(e) => setEnd(e.target.value)} /></label>
+            </div>
+          )}
+          <input className="input" placeholder="Raison (facultatif, ex. cours)" maxLength={80} value={note} onChange={(e) => setNote(e.target.value)} />
+          <div className="row" style={{ gap: 8 }}>
+            <button type="button" className="btn gold small" disabled={a.busy || (kind === 'day' && !day)} onClick={add}>Enregistrer</button>
+            <button type="button" className="btn small" onClick={() => setOpen(false)}>Annuler</button>
+          </div>
+        </div>
+      )}
+      <div className="err" role="alert">{a.err}</div>
+    </div>
   );
 }

@@ -12,6 +12,7 @@ import { planById } from '@/lib/plans';
 import { covers, defaultServices, MAX_SERVICES, samePoste, servicesFrom, sortPostes, type Service } from '@/lib/staffing';
 import { sendPush } from '@/lib/push';
 import { absLabel, dayCount, daysBetween, rangeText } from '@/lib/absence';
+import { clashOf, unavailOn, unavailText, type Unavail } from '@/lib/avail';
 import {
   addDays, cap, contractMinutes, dayMonth, DEFAULT_PRESETS, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
 } from '@/lib/util';
@@ -139,7 +140,25 @@ async function weekView(c: Ctx, start: string) {
     canImport: c.all,
     shortages: shortagesOf((await demandOf(c, start)).staffing),
     absRequests: await absRequestsOf(c),
+    // Les indisponibilités de la semaine, jour par jour, et les échanges d'horaires à valider.
+    unavail: await (async () => {
+      const list = await unavailOf(c.org);
+      return [...mine].flatMap((id) => weekDays(start).flatMap((day) => unavailOn(list, id, day).map((x) => ({ user_id: id, day, text: unavailText(x), whole: !x.t_start }))));
+    })(),
+    swaps: await swapsOf(c),
   };
+}
+
+const unavailOf = (orgId: string) => q<Unavail>('select id, user_id, weekday, day, t_start, t_end, note from unavailability where org_id = $1', [orgId]);
+
+// Les échanges d'horaires pris par un collègue, à valider (ceux des personnes qu'on gère, des deux côtés).
+async function swapsOf(c: Ctx) {
+  const rows = await q<any>(
+    `select w.id, w.day, w.t_start, w.t_end, w.note, w.from_user, w.to_user, f.name as from_name, f.poste as from_poste, t.name as to_name, t.poste as to_poste
+       from shift_swaps w join users f on f.id = w.from_user join users t on t.id = w.to_user
+      where w.org_id = $1 and w.status = 'taken' and w.day >= $2 order by w.day, w.t_start`, [c.org, today()]);
+  return rows.filter((r) => sees(c, { id: r.from_user, poste: r.from_poste }) && sees(c, { id: r.to_user, poste: r.to_poste }) && r.from_user !== c.u.id && r.to_user !== c.u.id)
+    .map((r) => ({ id: r.id, day: r.day, start: r.t_start, end: r.t_end, note: r.note, from: r.from_name, to: r.to_name, poste: r.from_poste }));
 }
 
 // Les demandes d'absence en attente des personnes qu'on gère (sa propre demande va à la direction).
@@ -390,6 +409,7 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
   ]);
   const absent = new Set((await q<{ user_id: string; day: string }>(
     'select user_id, day from absences where org_id = $1 and day between $2 and $3', [orgId, start, end])).map((r) => `${r.user_id}|${r.day}`));
+  const unavail = await unavailOf(orgId);
   // Hôtel : les postes suivis pour les chambres (« Femme de chambre, Valet de chambre ») comptent ensemble, sur une seule ligne.
   const hkList = act.mode === 'rooms' ? splitPostes(org.housekeeping_poste) : [];
   const hkPoste: string | null = hkList.length ? hkList.join(' / ') : null;
@@ -408,6 +428,7 @@ async function staffingView(c: Ctx, start: string, org: any, act: ReturnType<typ
   const restedFor = (e: any, day: string, svc: Service) => {
     const [s0, s1] = span(svc.start, svc.end);
     if (e.minor && (s1 > 22 * 60 || s0 < 6 * 60)) return false;
+    if (clashOf(unavail, e.id, day, svc.start, svc.end)) return false;
     const rest = e.minor ? 12 * 60 : 11 * 60;
     const mineShifts = shifts.filter((x) => x.user_id === e.id);
     if (mineShifts.some((x) => x.day === day)) return false;
@@ -516,7 +537,7 @@ export const GET = guard(async (req) => {
     });
     case 'pending': {
       const fresh = (await q<any>("select id, poste from users where org_id = $1 and role = 'employee' and active and not checked", [c.org])).filter((r) => sees(c, r)).length;
-      return ok({ pending: (await requests(c.org)).length + fresh, absences: (await absRequestsOf(c)).length });
+      return ok({ pending: (await requests(c.org)).length + fresh, absences: (await absRequestsOf(c)).length + (await swapsOf(c)).length });
     }
     case 'effectif': return ok(await effectifView(c, start));
     case 'hours': return ok(await hoursView(c, start));
@@ -631,7 +652,8 @@ export const POST = guard(async (req) => {
           [org, c.u.id, e.id, previous?.d_on ? 'shift-updated' : 'shift-created', b.day,
             `${previous?.d_on ? 'Horaire modifié' : 'Horaire ajouté'} · ${e.name}`, beforeValue, afterValue]);
       }
-      return ok({ id: savedId });
+      const un = clashOf(await q<Unavail>('select id, user_id, weekday, day, t_start, t_end, note from unavailability where user_id = $1', [e.id]), e.id, b.day, b.start, b.end);
+      return ok({ id: savedId, warning: un ? `${e.name.split(' ')[0]} a indiqué ne pas être disponible ${unavailText(un)}.` : null });
     }
 
     case 'shift-delete': {
@@ -1056,6 +1078,34 @@ export const POST = guard(async (req) => {
       });
       await audit(c, { type: 'postes-changed', summary: `Poste changé · ${people.length} ${people.length > 1 ? 'personnes' : 'personne'}`, before: olds.join(', '), after: poste });
       return ok({ changed: people.length, poste, ...out });
+    }
+
+    case 'swap-decide': {
+      // Valider un échange : l'horaire publié passe au collègue, tel quel (pas besoin de republier). Refuser : rien ne change.
+      const w = await one<any>('select * from shift_swaps where id::text = $1 and org_id = $2', [String(b.id || ''), org]);
+      if (!w || w.status !== 'taken') throw new UserError('Cet échange n’est plus à valider.');
+      const from = await employeeOf(c, w.from_user), to = await employeeOf(c, w.to_user);
+      if (from.id === c.u.id || to.id === c.u.id) throw new UserError('Un échange qui vous concerne est validé par la direction.');
+      notOtherLead(c, from); notOtherLead(c, to);
+      const approve = b.approve === true;
+      const when = `${rangeText(w.day, w.day)}, ${w.t_start}–${w.t_end}`;
+      await tx(async (k) => {
+        if (approve) {
+          const sh = (await k.query(`select id from shifts where id = $1 and user_id = $2 and p_on and d_on and p_start = $3 and p_end = $4 and day = $5`,
+            [w.shift_id, from.id, w.t_start, w.t_end, w.day])).rows[0];
+          if (!sh) throw new UserError('L’horaire a changé depuis la proposition : refusez l’échange et refaites-le si besoin.');
+          if ((await k.query('select 1 from absences where user_id = $1 and day = $2', [to.id, w.day])).rowCount) throw new UserError(`${to.name} est absent ce jour-là.`);
+          await k.query('update shifts set user_id = $1, updated_at = now() where id = $2', [to.id, w.shift_id]);
+        }
+        await k.query(`update shift_swaps set status = $1, decided_by = $2, decided_at = now() where id = $3`, [approve ? 'approved' : 'refused', c.u.id, w.id]);
+        const title = approve ? "Échange d'horaire validé" : "Échange d'horaire refusé";
+        await k.query('insert into notifications(org_id, user_id, week_start, title, body) values ($1, $2, null, $3, $4), ($1, $5, null, $3, $6)',
+          [org, from.id, title, approve ? `Votre horaire ${when} est maintenant celui de ${to.name}.` : `Vous gardez votre horaire ${when}.`,
+            to.id, approve ? `Vous travaillez ${when} à la place de ${from.name}.` : `L’horaire ${when} reste à ${from.name}.`]);
+      });
+      await sendPush([from.id, to.id], { title: approve ? "Échange d'horaire validé" : "Échange d'horaire refusé", body: when, url: '/espace#planning' }, originOf(req)).catch(() => 0);
+      await audit(c, { type: approve ? 'swap-approved' : 'swap-refused', target: to.id, day: w.day, summary: `Échange ${approve ? 'validé' : 'refusé'} · ${from.name} → ${to.name}`, after: when });
+      return ok({ approved: approve });
     }
 
     case 'absence-decide': {

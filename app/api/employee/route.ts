@@ -1,12 +1,14 @@
 import { currentUser, normPoste } from '@/lib/auth';
 import { absCode, absLabel, dayCount, rangeText } from '@/lib/absence';
+import { clashOf, type Unavail } from '@/lib/avail';
+import { samePoste } from '@/lib/staffing';
 import { one, q } from '@/lib/db';
 import { counters, PERSON_COLS, type Person } from '@/lib/counter';
 import { sessionsFor } from '@/lib/hours';
 import { asConvention, checkReal, splitWeek } from '@/lib/rules';
 import { AuthError, fail, guard, ok, originOf, readBody, UserError } from '@/lib/http';
 import { sendPush, vapidPublicKey } from '@/lib/push';
-import { addDays, contractMinutes, isDate, mondayOf, today, weekDays, weekLabel, weekState } from '@/lib/util';
+import { addDays, contractMinutes, isDate, isTime, mondayOf, today, weekDays, weekLabel, weekState } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
 
@@ -47,18 +49,31 @@ export const GET = guard(async (req) => {
 
   if (view === 'week') {
     const end = addDays(start, 6);
-    const [shifts, absences, requests] = await Promise.all([
+    const [shifts, absences, requests, unavail, swaps] = await Promise.all([
       q(`select id, day, p_start as start, p_end as "end", p_label as label from shifts
           where user_id = $1 and p_on and day between $2 and $3 order by day, p_start`, [u.id, start, end]),
       q<{ day: string; code: string }>('select day, code from absences where user_id = $1 and day between $2 and $3', [u.id, start, end]),
       // Ses demandes : en attente, et les réponses du dernier mois.
       q(`select id, code, day_from, day_to, note, status, answer, created_at from absence_requests
           where user_id = $1 and status <> 'cancelled' and (status = 'pending' or day_to >= $2) order by day_from desc limit 30`, [u.id, addDays(today(), -31)]),
+      q<Unavail>(`select id, user_id, weekday, day, t_start, t_end, note from unavailability where user_id = $1 and (day is null or day >= $2) order by weekday nulls last, day`, [u.id, today()]),
+      // Échanges : les siens (en cours, et les réponses des deux dernières semaines) et ceux proposés par les collègues du même poste.
+      q<any>(`select w.id, w.shift_id, w.day, w.t_start, w.t_end, w.note, w.status, w.from_user, w.to_user, f.name as from_name, f.poste as from_poste, t.name as to_name
+                from shift_swaps w join users f on f.id = w.from_user left join users t on t.id = w.to_user
+               where w.org_id = $1 and w.day >= $2 and (w.from_user = $3 or w.to_user = $3 or w.status = 'open') and w.status <> 'cancelled'
+                 and (w.status in ('open', 'taken') or w.decided_at > now() - interval '14 days')
+               order by w.day, w.t_start`, [u.org_id, today(), u.id]),
     ]);
+    const first = (n: string | null) => (n || '').split(' ')[0];
     return ok({
       start, label: weekLabel(start), days: weekDays(start), shifts,
       absences: absences.map((a) => ({ ...a, label: absLabel(a.code) })),
       requests: requests.map((r: any) => ({ ...r, label: absLabel(r.code) })),
+      unavail,
+      mySwaps: swaps.filter((w) => w.from_user === u.id || w.to_user === u.id)
+        .map((w) => ({ id: w.id, shiftId: w.shift_id, day: w.day, start: w.t_start, end: w.t_end, status: w.status, mine: w.from_user === u.id, from: first(w.from_name), to: first(w.to_name) })),
+      offers: swaps.filter((w) => w.status === 'open' && w.from_user !== u.id && samePoste(w.from_poste || '', u.poste || ''))
+        .map((w) => ({ id: w.id, day: w.day, start: w.t_start, end: w.t_end, note: w.note, from: first(w.from_name) })),
     });
   }
 
@@ -127,11 +142,7 @@ export const POST = guard(async (req) => {
     const r = await one<{ id: string }>(
       `insert into absence_requests(org_id, user_id, code, day_from, day_to, note) values ($1, $2, $3, $4, $5, $6) returning id`,
       [u.org_id, u.id, code, from, to, note]);
-    // Prévenus : la direction, et les managers qui gèrent son poste (pas la personne elle-même).
-    const bosses = await q<{ id: string; role: string; lead_postes: string[] | null }>(
-      `select id, role, lead_postes from users where org_id = $1 and active and (role = 'manager' or is_lead) and id <> $2`, [u.org_id, u.id]);
-    const to2 = bosses.filter((m) => m.role === 'manager' || !(m.lead_postes || []).length || (m.lead_postes || []).map(normPoste).includes(normPoste(u.poste)));
-    await sendPush(to2.map((m) => m.id), { title: "Demande d'absence", body: `${u.name} : ${absLabel(code)} ${rangeText(from, to)}.`, url: '/gestion#planning' }, originOf(req)).catch(() => 0);
+    await tellBosses(u, { title: "Demande d'absence", body: `${u.name} : ${absLabel(code)} ${rangeText(from, to)}.`, url: '/gestion#planning' }, originOf(req));
     return ok({ id: r!.id });
   }
 
@@ -142,5 +153,75 @@ export const POST = guard(async (req) => {
     return ok();
   }
 
+  if (b.action === 'unavail-add') {
+    // Une indisponibilité : chaque semaine (weekday 0 = lundi) ou un jour précis ; toute la journée ou des heures.
+    const weekday = b.weekday === null || b.weekday === undefined || b.weekday === '' ? null : Number(b.weekday);
+    const day = weekday === null ? String(b.day || '') : null;
+    if (weekday !== null && !(Number.isInteger(weekday) && weekday >= 0 && weekday <= 6)) throw new UserError('Jour de la semaine invalide.');
+    if (weekday === null && (!isDate(day!) || day! < today())) throw new UserError('Choisissez un jour à venir.');
+    const whole = !b.start && !b.end;
+    if (!whole && (!isTime(b.start) || !isTime(b.end) || b.start === b.end)) throw new UserError('Indiquez les heures (de … à …), ou toute la journée.');
+    const n = await one<{ n: number }>('select count(*)::int as n from unavailability where user_id = $1', [u.id]);
+    if ((n?.n ?? 0) >= 40) throw new UserError('40 indisponibilités au plus : retirez-en une ancienne.');
+    await q(`insert into unavailability(org_id, user_id, weekday, day, t_start, t_end, note) values ($1, $2, $3, $4, $5, $6, $7)`,
+      [u.org_id, u.id, weekday, day, whole ? null : b.start, whole ? null : b.end, String(b.note ?? '').trim().slice(0, 80)]);
+    return ok();
+  }
+
+  if (b.action === 'unavail-delete') {
+    await q('delete from unavailability where id::text = $1 and user_id = $2', [String(b.id || ''), u.id]);
+    return ok();
+  }
+
+  if (b.action === 'swap-offer') {
+    // Proposer un de ses horaires publiés à venir aux collègues du même poste.
+    const sh = await one<any>(`select id, day, p_start, p_end from shifts where id::text = $1 and user_id = $2 and p_on and d_on and day >= $3`, [String(b.shiftId || ''), u.id, today()]);
+    if (!sh) throw new UserError('Cet horaire ne peut pas être proposé (passé ou pas publié).');
+    if (await one(`select 1 from shift_swaps where shift_id = $1 and status in ('open', 'taken')`, [sh.id])) throw new UserError('Cet horaire est déjà proposé.');
+    await q(`insert into shift_swaps(org_id, shift_id, from_user, day, t_start, t_end, note) values ($1, $2, $3, $4, $5, $6, $7)`,
+      [u.org_id, sh.id, u.id, sh.day, sh.p_start, sh.p_end, String(b.note ?? '').trim().slice(0, 200)]);
+    const mates = (await q<{ id: string; poste: string }>(`select id, poste from users where org_id = $1 and role = 'employee' and active and id <> $2`, [u.org_id, u.id]))
+      .filter((m) => samePoste(m.poste || '', u.poste || ''));
+    await sendPush(mates.map((m) => m.id), { title: 'Horaire proposé', body: `${u.name.split(' ')[0]} propose son horaire ${rangeText(sh.day, sh.day)}, ${sh.p_start}–${sh.p_end}.`, url: '/espace#planning' }, originOf(req)).catch(() => 0);
+    return ok();
+  }
+
+  if (b.action === 'swap-take') {
+    // Prendre l'horaire proposé par un collègue : le responsable doit encore valider.
+    const w = await one<any>(`select w.*, f.poste as from_poste, f.name as from_name from shift_swaps w join users f on f.id = w.from_user
+                               where w.id::text = $1 and w.org_id = $2`, [String(b.id || ''), u.org_id]);
+    if (!w || w.status !== 'open' || w.day < today()) throw new UserError('Cet horaire n’est plus proposé.');
+    if (w.from_user === u.id) throw new UserError('C’est votre propre horaire.');
+    if (!samePoste(w.from_poste || '', u.poste || '')) throw new UserError('Cet horaire est proposé à un autre poste.');
+    if (await one(`select 1 from shifts where user_id = $1 and day = $2 and (p_on or d_on)`, [u.id, w.day])) throw new UserError('Vous travaillez déjà ce jour-là.');
+    if (await one(`select 1 from absences where user_id = $1 and day = $2`, [u.id, w.day])) throw new UserError('Vous êtes absent ce jour-là.');
+    const mineU = await q<Unavail>('select id, user_id, weekday, day, t_start, t_end, note from unavailability where user_id = $1', [u.id]);
+    if (clashOf(mineU, u.id, w.day, w.t_start, w.t_end)) throw new UserError('Vous avez indiqué ne pas être disponible à ce moment-là.');
+    const r = await one(`update shift_swaps set status = 'taken', to_user = $1, taken_at = now() where id = $2 and status = 'open' returning id`, [u.id, w.id]);
+    if (!r) throw new UserError('Un collègue vient de le prendre.');
+    const body = `${u.name} prend l’horaire de ${w.from_name} ${rangeText(w.day, w.day)}, ${w.t_start}–${w.t_end}. À valider dans le planning.`;
+    await tellBosses(u, { title: "Échange d'horaire à valider", body, url: '/gestion#planning' }, originOf(req));
+    await sendPush([w.from_user], { title: 'Votre horaire est pris', body: `${u.name.split(' ')[0]} le prend. Votre responsable doit encore valider.`, url: '/espace#planning' }, originOf(req)).catch(() => 0);
+    return ok();
+  }
+
+  if (b.action === 'swap-cancel') {
+    // Celui qui propose retire sa proposition ; celui qui avait pris l'horaire le rend (il redevient proposé).
+    const id = String(b.id || '');
+    const mine = await one(`update shift_swaps set status = 'cancelled' where id::text = $1 and from_user = $2 and status in ('open', 'taken') returning id`, [id, u.id]);
+    if (mine) return ok();
+    const back = await one(`update shift_swaps set status = 'open', to_user = null, taken_at = null where id::text = $1 and to_user = $2 and status = 'taken' returning id`, [id, u.id]);
+    if (!back) throw new UserError('Cet échange a déjà reçu une réponse.');
+    return ok();
+  }
+
   throw new UserError('Action inconnue.');
 });
+
+/** Prévient la direction et les managers du poste de la personne (jamais la personne elle-même). */
+async function tellBosses(u: { id: string; org_id: string; poste: string }, msg: { title: string; body: string; url: string }, origin: string) {
+  const bosses = await q<{ id: string; role: string; lead_postes: string[] | null }>(
+    `select id, role, lead_postes from users where org_id = $1 and active and (role = 'manager' or is_lead) and id <> $2`, [u.org_id, u.id]);
+  const to = bosses.filter((m) => m.role === 'manager' || !(m.lead_postes || []).length || (m.lead_postes || []).map(normPoste).includes(normPoste(u.poste)));
+  await sendPush(to.map((m) => m.id), msg, origin).catch(() => 0);
+}

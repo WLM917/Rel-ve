@@ -80,6 +80,7 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
       {d.holidays?.some(Boolean) && <div className="mute small">Jour férié cette semaine : {d.days.map((day: string, i: number) => d.holidays[i] ? `${d.holidays[i]} (${longDay(day)})` : null).filter(Boolean).join(', ')}.</div>}
       {d.alerts?.length > 0 && <LawAlerts list={d.alerts} convention={d.convention} />}
       <AbsRequests list={d.absRequests || []} reload={load} />
+      <SwapRequests list={d.swaps || []} reload={load} />
       {d.shortages?.length > 0 && (
         <div className="stack" style={{ gap: 6 }}>
           <Shortages list={d.shortages} onAdd={(day, x) => goFocus(focusOf(day, x))} />
@@ -152,6 +153,7 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
                               : <span key={s.id} className="s gone">Retiré<small>{s.p_start} – {s.p_end}</small></span>
                           ))}
                           {ok && asked && <span className="abs asked" title={`Demande de ${asked.label.toLowerCase()} en attente`}>{asked.code} ?</span>}
+                          {ok && (() => { const un = (d.unavail || []).filter((x: any) => x.user_id === e.id && x.day === day); return un.length ? <small className="unav" title={`Indisponible ${un.map((x: any) => x.text).join(', ')}`}>{un.some((x: any) => x.whole) ? 'Indispo' : 'Indispo en partie'}</small> : null; })()}
                         </button>
                       </td>
                     );
@@ -176,22 +178,25 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
         <Editor emp={emp} day={sel.day} presets={d.presets} notYet={before(emp, sel.day)}
           absence={(d.absences || []).find((x: any) => x.user_id === sel.userId && x.day === sel.day)?.code || ''}
           shifts={d.shifts.filter((s: any) => s.user_id === sel.userId && s.day === sel.day && s.d_on)}
+          unavail={(d.unavail || []).filter((x: any) => x.user_id === sel.userId && x.day === sel.day).map((x: any) => x.text)}
           reload={load} close={() => setSel(null)} />
       )}
     </div>
   );
 }
 
-function Editor({ emp, day, presets, notYet, absence, shifts, reload, close }: any) {
+function Editor({ emp, day, presets, notYet, absence, shifts, unavail = [], reload, close }: any) {
   const a = useAction();
   const [custom, setCustom] = useState(false);
+  const [warning, setWarning] = useState('');
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [close]);
   const save = (s: any) => a.run(async () => {
-    await api('/api/manager', { action: 'shift-save', userId: emp.id, day, ...s });
+    const r = await api('/api/manager', { action: 'shift-save', userId: emp.id, day, ...s });
+    setWarning(r.warning || '');
     setCustom(false);
     await reload();
   });
@@ -207,6 +212,8 @@ function Editor({ emp, day, presets, notYet, absence, shifts, reload, close }: a
             <div><h2>{emp.name}</h2><div className="soft">{longDay(day)}</div></div>
             <button className="btn small" onClick={close}>Fermer</button>
           </div>
+          {unavail.length > 0 && <div className="card line small" style={{ padding: 12, borderColor: 'var(--warn)', color: 'var(--warn)' }}>{emp.name.split(' ')[0]} a indiqué ne pas être disponible : {unavail.join(', ')}.</div>}
+          {warning && <div className="small" role="status" style={{ color: 'var(--warn)' }}>Horaire enregistré. {warning}</div>}
           {shifts.length === 0 && !absence && <div className="mute">Repos pour l'instant.</div>}
           {absence && (
             <div className="card line row between" style={{ padding: 12 }}>
@@ -624,6 +631,37 @@ function AbsRequests({ list, reload }: { list: any[]; reload: () => Promise<void
           <div className="row" style={{ gap: 8 }}>
             <button type="button" className="btn gold" disabled={a.busy} onClick={() => decide(r, true)}>Accepter</button>
             <button type="button" className="btn danger" disabled={a.busy} onClick={() => decide(r, false)}>Refuser</button>
+          </div>
+        </div>
+      ))}
+      <div className="err" role="alert">{a.err}</div>
+    </div>
+  );
+}
+
+/** Les échanges d'horaires entre salariés : valider fait passer l'horaire publié au collègue, tel quel. */
+function SwapRequests({ list, reload }: { list: any[]; reload: () => Promise<void> }) {
+  const a = useAction();
+  const [done, setDone] = useState('');
+  const decide = (w: any, approve: boolean) => a.run(async () => {
+    await api('/api/manager', { action: 'swap-decide', id: w.id, approve });
+    setDone(approve ? `Échange validé : ${w.to.split(' ')[0]} travaille ${rangeText(w.day, w.day)} à la place de ${w.from.split(' ')[0]}. Les deux sont prévenus.` : 'Échange refusé. Les deux sont prévenus.');
+    await reload();
+    window.dispatchEvent(new Event('releve:requests'));
+  });
+  if (!list.length) return done ? <div role="status" className="note">{done}</div> : null;
+  return (
+    <div className="card line stack" style={{ gap: 12, borderColor: 'var(--gold2)' }}>
+      <h3>Échanges d’horaires à valider ({list.length})</h3>
+      {done && <div role="status" className="note small">{done}</div>}
+      {list.map((w: any) => (
+        <div key={w.id} className="stack" style={{ gap: 6, paddingTop: 10, borderTop: '1px solid var(--line)' }}>
+          <div><b>{w.from}</b> propose son horaire {rangeText(w.day, w.day)}, <b>{w.start}–{w.end}</b> <span className="mute small">· {w.poste || '—'}</span></div>
+          <div><b>{w.to}</b> le prend.</div>
+          {w.note && <div className="soft small">« {w.note} »</div>}
+          <div className="row" style={{ gap: 8 }}>
+            <button type="button" className="btn gold" disabled={a.busy} onClick={() => decide(w, true)}>Valider l’échange</button>
+            <button type="button" className="btn danger" disabled={a.busy} onClick={() => decide(w, false)}>Refuser</button>
           </div>
         </div>
       ))}
