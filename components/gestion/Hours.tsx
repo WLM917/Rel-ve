@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { splitText } from '@/lib/rules';
 import { AlertLine } from './Planning';
-import { balance, counterBadge, dayMonth, fmtMin, today, TONE } from '@/lib/util';
+import { balance, counterBadge, dayMonth, fmtMin, shortDay, today, TONE } from '@/lib/util';
 import { api, useAction, WeekNav } from '../ui';
 
 export function Hours({ start, setStart, owner }: { start: string; setStart: (s: string) => void; owner?: boolean }) {
@@ -25,12 +25,21 @@ export function Hours({ start, setStart, owner }: { start: string; setStart: (s:
         </div>
         <WeekNav start={start} onChange={setStart} />
       </div>
+      <Issues list={d.issues || []} />
       <Counters rows={d.counters || []} reload={load} />
       <RealChecks list={d.realAlerts || []} />
-      <h2 style={{ font: '400 26px var(--title)', color: 'var(--gold2)', margin: '6px 0 -6px' }}>Semaine {d.label}</h2>
+      <div className="row between" style={{ margin: '6px 0 -6px' }}>
+        <h2 style={{ font: '400 26px var(--title)', color: 'var(--gold2)', margin: 0 }}>Semaine {d.label}</h2>
+        {d.canValidate && d.rows.some((r: any) => !r.validated || r.validated.changed) && (
+          <button className="btn gold small" disabled={a.busy} onClick={() => a.run(async () => {
+            await api('/api/manager', { action: 'hours-validate', start, ids: d.rows.filter((r: any) => !r.validated || r.validated.changed).map((r: any) => r.id) });
+            await load();
+          })}>Valider les heures de tout le monde</button>
+        )}
+      </div>
       <div className="card scroll" style={{ padding: '8px 12px' }}>
         <table className="tbl" style={{ minWidth: 520 }}>
-          <thead><tr><th>Personne</th><th className="num">Contrat</th><th className="num">Badgé</th><th className="num">Heures sup / dues</th></tr></thead>
+          <thead><tr><th>Personne</th><th className="num">Contrat</th><th className="num">Badgé</th><th className="num">Heures sup / dues</th>{d.canValidate && <th className="num">Validé</th>}</tr></thead>
           <tbody>
             {d.rows.length === 0 && <tr><td colSpan={4} className="mute">Personne dans l'équipe cette semaine.</td></tr>}
             {d.rows.map((r: any) => {
@@ -44,6 +53,15 @@ export function Hours({ start, setStart, owner }: { start: string; setStart: (s:
                   <td className="num"><b>{fmtMin(r.workedMin)}</b></td>
                   <td className="num" style={{ color: TONE[b.tone], fontWeight: strong ? 700 : 500, fontSize: strong ? 18 : 16 }}>{b.text}
                     {b.tone === 'plus' && r.split && splitText(r.split) && <div className="small soft" style={{ fontWeight: 400 }}>{splitText(r.split)}</div>}</td>
+                  {d.canValidate && (
+                    <td className="num">
+                      {r.validated && !r.validated.changed
+                        ? <span className="small" title={`Validé le ${new Date(r.validated.at).toLocaleString('fr-FR')}`} style={{ color: 'var(--ok)' }}>✓ {r.validated.by ? r.validated.by.split(' ')[0] : 'Validé'}<br />
+                            <button type="button" className="linkish small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'hours-validate', start, ids: [r.id], undo: true }); await load(); })}>Annuler</button></span>
+                        : <button type="button" className="btn small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'hours-validate', start, ids: [r.id] }); await load(); })}>
+                            {r.validated?.changed ? 'Revalider (modifié)' : 'Valider'}</button>}
+                    </td>
+                  )}
                 </tr>
               );
             })}
@@ -55,6 +73,21 @@ export function Hours({ start, setStart, owner }: { start: string; setStart: (s:
         <b style={{ color: 'var(--plus)' }}>En vert</b> : heures faites en plus du contrat. <b style={{ color: 'var(--minus)' }}>En rouge</b> : heures en moins.
         {d.state === 'current' ? ' Semaine en cours : « encore 21 h » = ce qu’il reste à faire.' : ''}
       </div>
+    </div>
+  );
+}
+
+/** À vérifier dans les pointages de la semaine : retards, oublis de badge, pointages sans horaire prévu. */
+function Issues({ list }: { list: any[] }) {
+  if (!list.length) return null;
+  const icon: Record<string, string> = { absent: 'Aucun pointage', late: 'Retard', noend: 'Départ non badgé', extra: 'Sans horaire' };
+  return (
+    <div className="card line stack" style={{ gap: 8, borderColor: 'var(--warn)' }}>
+      <h3>À vérifier dans les pointages ({list.length})</h3>
+      {list.map((x, i) => (
+        <div key={i} className="small"><b>{shortDay(x.day)}</b> · <span style={{ color: 'var(--warn)', fontWeight: 600 }}>{icon[x.kind]}</span> · {x.text}</div>
+      ))}
+      <div className="mute small">D’après le planning publié. Un oubli se corrige avec la personne ; une absence prévue ne compte pas.</div>
     </div>
   );
 }

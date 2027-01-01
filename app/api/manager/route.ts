@@ -15,7 +15,7 @@ import { absLabel, dayCount, daysBetween, rangeText } from '@/lib/absence';
 import { clashOf, unavailOn, unavailText, type Unavail } from '@/lib/avail';
 import { leaveOf, ouvrable } from '@/lib/leave';
 import {
-  addDays, cap, contractMinutes, dayMonth, DEFAULT_PRESETS, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
+  addDays, cap, contractMinutes, dayMonth, DEFAULT_PRESETS, parisParts, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
 } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
@@ -513,7 +513,38 @@ async function hoursView(c: Ctx, start: string) {
   const cnt = await counters(orgId, people);
   const conv = asConvention((await one<{ convention: string }>('select convention from orgs where id = $1', [orgId]))?.convention);
   const realPeople = employees.map((e: any) => ({ id: e.id, name: e.name, poste: e.poste, minor: e.minor }));
+  // Heures validées par le responsable ; retards, oublis de badge et pointages sans horaire, d'après le planning publié.
+  const vals = new Map((await q<any>(
+    `select v.user_id, v.worked_min, v.validated_at, u.name as by_name from hours_validations v left join users u on u.id = v.validated_by
+      where v.org_id = $1 and v.week_start = $2`, [orgId, start])).map((v) => [v.user_id, v]));
+  const pub = await q<{ user_id: string; day: string; p_start: string; p_end: string }>(
+    'select user_id, day, p_start, p_end from shifts where org_id = $1 and day between $2 and $3 and p_on order by p_start', [orgId, start, end]);
+  const absent = new Set((await q<{ user_id: string; day: string }>('select user_id, day from absences where org_id = $1 and day between $2 and $3', [orgId, start, end])).map((r) => `${r.user_id}|${r.day}`));
+  const nowT = toMin(parisParts().time);
+  const issues: { userId: string; name: string; day: string; kind: string; text: string }[] = [];
+  for (const e of employees as any[]) {
+    const first = e.name.split(' ')[0];
+    const list = sessions.get(e.id) || [];
+    for (const day of weekDays(start).filter((x) => x <= t)) {
+      if (absent.has(`${e.id}|${day}`)) continue;
+      const planned = pub.filter((x) => x.user_id === e.id && x.day === day);
+      const came = list.filter((x) => x.day === day);
+      // Un horaire passé (fini depuis plus d'une heure) sans aucun pointage ce jour-là.
+      const over = (x: { p_start: string; p_end: string }) => day < t || (toMin(x.p_end) > toMin(x.p_start) && toMin(x.p_end) + 60 <= nowT);
+      if (planned.length && !came.length && planned.some(over))
+        issues.push({ userId: e.id, name: e.name, day, kind: 'absent', text: `${first} : aucun pointage pour ${planned.map((x) => `${x.p_start}–${x.p_end}`).join(', ')}` });
+      // Arrivée badgée plus de 5 minutes après le début prévu.
+      if (planned.length && came.length) {
+        const late = toMin(came[0].start) - toMin(planned[0].p_start);
+        if (late > 5 && late < 240) issues.push({ userId: e.id, name: e.name, day, kind: 'late', text: `${first} : arrivée à ${came[0].start} pour ${planned[0].p_start} (${late} min de retard)` });
+      }
+      for (const x of came.filter((x) => x.missingEnd)) issues.push({ userId: e.id, name: e.name, day, kind: 'noend', text: `${first} : départ non badgé (arrivée à ${x.start})` });
+      if (!planned.length && came.length) issues.push({ userId: e.id, name: e.name, day, kind: 'extra', text: `${first} : badgé sans horaire prévu (${came.map((x) => `${x.start}–${x.end || '…'}`).join(', ')})` });
+    }
+  }
   return {
+    issues: issues.sort((a, b) => a.day.localeCompare(b.day)),
+    canValidate: start <= t,
     convention: conv,
     realAlerts: checkReal(realPeople, sessions as any, conv),
     start, label: weekLabel(start), state: weekState(start),
@@ -530,6 +561,7 @@ async function hoursView(c: Ctx, start: string) {
         contractMin, split: splitWeek(workedMin, contractMin, Number(e.weekly_hours), conv),
         plannedMin, plannedToDate, workedMin,
         missing: list.filter((s) => s.missingEnd).length, ongoing: list.some((s) => s.ongoing),
+        validated: (() => { const v = vals.get(e.id); return v ? { at: v.validated_at, by: v.by_name, changed: v.worked_min !== workedMin } : null; })(),
       };
     }),
   };
@@ -1103,6 +1135,26 @@ export const POST = guard(async (req) => {
       await q('update users set cp_base = $1, cp_base_at = $2 where id = $3', [Math.round(base * 10) / 10, b.at, e.id]);
       await audit(c, { type: 'cp-base', target: e.id, summary: `Solde de congés repris · ${e.name}`, after: `${String(base).replace('.', ',')} jours au ${dayMonth(b.at)}` });
       return ok({ leave: (await leavesOf(org, [e.id])).get(e.id) || null });
+    }
+
+    case 'hours-validate': {
+      // Valider les heures badgées d'une semaine (une personne ou plusieurs) ; « undo » retire la validation.
+      const start = startOf(b.start);
+      if (start > today()) throw new UserError('Cette semaine n’a pas commencé.');
+      const ids: string[] = [...new Set<string>((Array.isArray(b.ids) ? b.ids : []).map(String))].slice(0, 500);
+      const allowed = new Set(await allowedIds(c));
+      const people = ids.filter((id) => allowed.has(id) && id !== c.u.id);
+      if (!people.length) throw new UserError('Personne à valider.');
+      if (b.undo) { await q('delete from hours_validations where week_start = $1 and user_id = any($2::uuid[])', [start, people]); return ok({ count: people.length }); }
+      const sessions = await sessionsFor(org, people, start);
+      for (const id of people) {
+        const worked = (sessions.get(id) || []).reduce((t, x) => t + x.workMin, 0);
+        await q(`insert into hours_validations(org_id, user_id, week_start, worked_min, validated_by) values ($1, $2, $3, $4, $5)
+                 on conflict (user_id, week_start) do update set worked_min = excluded.worked_min, validated_by = excluded.validated_by, validated_at = now()`,
+          [org, id, start, worked, c.u.id]);
+      }
+      await audit(c, { type: 'hours-validated', day: start, summary: `Heures validées · ${people.length} ${people.length > 1 ? 'personnes' : 'personne'}, semaine ${weekLabel(start)}` });
+      return ok({ count: people.length });
     }
 
     case 'swap-decide': {
