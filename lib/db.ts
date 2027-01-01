@@ -395,6 +395,9 @@ create table if not exists support_hits (ip text not null, at timestamptz not nu
 alter table users add column if not exists invite_expires timestamptz;
 -- Codes de secours de la double authentification (empreintes), chacun utilisable une fois.
 alter table users add column if not exists totp_recovery text[] not null default '{}';
+-- Connexions ratées (par identifiant et par adresse IP), pour faire attendre de plus en plus longtemps après plusieurs échecs.
+create table if not exists login_fails (key text not null, at timestamptz not null default now());
+create index if not exists login_fails_key on login_fails(key, at);
 create index if not exists support_hits_ip on support_hits(ip, at);
 commit;
 `;

@@ -15,6 +15,39 @@ function checkNewPassword(p: string) {
   if (p.length > 200) throw new UserError('Mot de passe trop long.');
 }
 
+// Trop d'essais ratés : on fait attendre, de plus en plus longtemps, sans jamais bloquer le compte pour de bon.
+// Par identifiant : 5 échecs en 1 h → 30 s, 6 → 1 min, 7 → 5 min, 8 et plus → 15 min (compté depuis le dernier échec).
+// Par adresse IP (robot qui essaie beaucoup de comptes) : 30 échecs en 15 min → 15 min.
+const WAIT = [0, 0, 0, 0, 0, 30, 60, 300];
+const waitFor = (n: number) => (n < WAIT.length ? WAIT[n] : 900);
+const inWords = (s: number) => (s < 60 ? `${s} secondes` : `${Math.ceil(s / 60)} minute${Math.ceil(s / 60) > 1 ? 's' : ''}`);
+// Adresse IP du visiteur (donnée par Vercel) ; sans elle, on compte seulement par identifiant.
+const ipOf = (req: Request) => (req.headers.get('x-forwarded-for') || '').split(',')[0].trim().slice(0, 64);
+
+async function throttle(identifier: string, ip: string) {
+  const [acc, net] = await Promise.all([
+    one<{ n: number; last: string | null }>(`select count(*)::int as n, max(at) as last from login_fails where key = $1 and at > now() - interval '1 hour'`, [`id:${identifier}`]),
+    one<{ n: number; last: string | null }>(`select count(*)::int as n, max(at) as last from login_fails where key = $1 and at > now() - interval '15 minutes'`, [`ip:${ip}`]),
+  ]);
+  const left = (n: number, last: string | null, wait: number) => (last && wait ? Math.ceil(wait - (Date.now() - new Date(last).getTime()) / 1000) : 0);
+  const s = Math.max(left(acc?.n || 0, acc?.last || null, waitFor(acc?.n || 0)), left(net?.n || 0, net?.last || null, (net?.n || 0) >= 30 ? 900 : 0));
+  if (s > 0) throw new UserError(`Trop d’essais ratés. Par sécurité, attendez ${inWords(s)} avant de réessayer.`);
+}
+
+async function failed(identifier: string, ip: string, u: { id: string; org_id: string } | null, origin: string) {
+  await q('insert into login_fails(key) select unnest($1::text[])', [[`id:${identifier}`, ...(ip ? [`ip:${ip}`] : [])]]);
+  await q(`delete from login_fails where at < now() - interval '1 day'`).catch(() => 0);
+  const n = (await one<{ n: number }>(`select count(*)::int as n from login_fails where key = $1 and at > now() - interval '1 hour'`, [`id:${identifier}`]))?.n || 0;
+  // Au 5e échec (puis au 10e) : la personne est prévenue, au cas où quelqu'un essaierait d'entrer sur son compte.
+  if (u && (n === 5 || n === 10)) {
+    const body = `${n} essais de connexion ratés sur votre compte en moins d’une heure. Si ce n’était pas vous, changez votre mot de passe (ou demandez un nouveau lien à la direction).`;
+    await q('insert into notifications(org_id, user_id, week_start, title, body) values ($1, $2, null, $3, $4)', [u.org_id, u.id, 'Essais de connexion ratés', body]).catch(() => 0);
+    await sendPush([u.id], { title: 'Essais de connexion ratés', body, url: '/connexion' }, origin).catch(() => 0);
+  }
+  const wait = waitFor(n);
+  return wait ? ` Trop d’essais ratés : attendez ${inWords(wait)} avant de réessayer.` : '';
+}
+
 /** Le deuxième facteur : le code de l'application (6 chiffres), ou un code de secours (utilisé une seule fois). */
 async function secondFactor(u: { id: string; totp_secret: string | null; totp_recovery: string[] | null }, code: unknown): Promise<'app' | 'recovery' | null> {
   if (checkCode(u.totp_secret, code)) return 'app';
@@ -62,6 +95,8 @@ export const POST = guard(async (req) => {
   if (action === 'login') {
     const identifier = normIdentifier(b.identifier);
     const password = String(b.password || '');
+    const ip = ipOf(req);
+    await throttle(identifier, ip);
     const u = await one<any>('select id, role, org_id, name, password_hash, totp_on, totp_secret, totp_recovery from users where identifier=$1 and active', [identifier]);
     if (!u || !checkPassword(password, u.password_hash)) {
       // Pas encore de compte : peut-être une demande pour rejoindre un établissement qui attend.
@@ -73,13 +108,13 @@ export const POST = guard(async (req) => {
           ? `Ta demande pour rejoindre ${r.org} est bien arrivée. Ton responsable doit l'accepter, ensuite tu pourras te connecter ici.`
           : `${r.org} n'a pas accepté ta demande. Parles-en à ton responsable.`);
       }
-      throw new UserError('Identifiant ou mot de passe incorrect.');
+      throw new UserError('Identifiant ou mot de passe incorrect.' + await failed(identifier, ip, u, originOf(req)));
     }
     // Double authentification : après le mot de passe, le code à 6 chiffres de l'application d'authentification.
     if (u.totp_on) {
       if (!String(b.code || '').trim()) return ok({ code: true });
       const how = await secondFactor(u, b.code);
-      if (!how) throw new UserError('Code incorrect : tapez le code à 6 chiffres affiché en ce moment dans votre application d’authentification, ou un de vos codes de secours.');
+      if (!how) throw new UserError('Code incorrect : tapez le code à 6 chiffres affiché en ce moment dans votre application d’authentification, ou un de vos codes de secours.' + await failed(identifier, ip, u, originOf(req)));
       if (how === 'recovery') {
         // Un code de secours a servi : c'est noté, et la personne est prévenue (au cas où ce ne serait pas elle).
         const left = Math.max(0, (u.totp_recovery || []).length - 1);
@@ -88,10 +123,13 @@ export const POST = guard(async (req) => {
         await q('insert into notifications(org_id, user_id, week_start, title, body) values ($1, $2, null, $3, $4)',
           [u.org_id, u.id, 'Connexion avec un code de secours', `Il vous reste ${left} code${left > 1 ? 's' : ''} de secours. Si ce n’est pas vous, changez votre mot de passe et prévenez la direction. Nouveaux codes : Réglages → Sécurité.`]).catch(() => 0);
         await sendPush([u.id], { title: 'Connexion avec un code de secours', body: `Il vous reste ${left} code${left > 1 ? 's' : ''}.`, url: '/gestion#reglages' }, originOf(req)).catch(() => 0);
+        await q('delete from login_fails where key = $1', [`id:${identifier}`]);
         await setSession(u.id);
         return ok({ role: u.role, recoveryLeft: left });
       }
     }
+    // Connexion réussie : le compteur d'échecs de ce compte repart de zéro.
+    await q('delete from login_fails where key = $1', [`id:${identifier}`]);
     await setSession(u.id);
     return ok({ role: u.role });
   }
