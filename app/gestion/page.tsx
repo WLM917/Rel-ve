@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import { activityOf, splitPostes } from '@/lib/activity';
-import { currentUser, isBoss, normPoste } from '@/lib/auth';
+import { accessOf, currentUser, isBoss, normPoste } from '@/lib/auth';
+import { ACCESS_SHORT } from '@/lib/access';
 import { one, q } from '@/lib/db';
 import { Gestion } from '@/components/gestion/Gestion';
 import type { DemoInfo } from '@/components/Demo';
@@ -12,15 +13,16 @@ export default async function Page() {
   const u = await currentUser();
   if (!u) redirect('/connexion');
   if (!isBoss(u)) redirect('/espace');
-  const owner = u.role === 'manager';
+  const access = accessOf(u);
+  const owner = access === 'admin' || access === 'director';
   const org0 = await one<{ housekeeping_poste: string; kind: string; floor_postes: string; kitchen_postes: string }>(
     'select housekeeping_poste, kind, floor_postes, kitchen_postes from orgs where id = $1', [u.org_id]);
   const effPostes = activityOf(org0?.kind).mode === 'rooms' ? splitPostes(org0?.housekeeping_poste) : [...splitPostes(org0?.floor_postes), ...splitPostes(org0?.kitchen_postes)];
-  const postes = owner ? [] : u.lead_postes || [];
+  const postes = u.role === 'manager' ? [] : u.lead_postes || [];
   const scope = {
-    owner, name: u.name,
-    label: owner ? '' : postes.length ? postes.join(', ') : 'tous les services',
-    housekeeping: owner || !postes.length || effPostes.some((p) => postes.map(normPoste).includes(normPoste(p))),
+    owner, name: u.name, access, direction: u.role === 'manager', role: access ? ACCESS_SHORT[access] : 'Manager',
+    label: u.role === 'manager' ? '' : postes.length ? postes.join(', ') : 'tous les services',
+    housekeeping: u.role === 'manager' || !postes.length || effPostes.some((p) => postes.map(normPoste).includes(normPoste(p))),
   };
   let demo: DemoInfo | null = null;
   if (u.is_demo) {

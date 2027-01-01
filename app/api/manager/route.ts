@@ -1,4 +1,5 @@
-import { currentUser, isBoss, newToken, normPoste, uniquePin, type User } from '@/lib/auth';
+import { accessOf, currentUser, isBoss, newToken, normPoste, uniquePin, type User } from '@/lib/auth';
+import { ACCESS_LABEL, ACCESSES, asAccess, can, type Access } from '@/lib/access';
 import { one, q, tx } from '@/lib/db';
 import { counters, PERSON_COLS, type Person } from '@/lib/counter';
 import { sessionsFor } from '@/lib/hours';
@@ -15,26 +16,48 @@ import { absLabel, dayCount, daysBetween, rangeText } from '@/lib/absence';
 import { clashOf, unavailOn, unavailText, type Unavail } from '@/lib/avail';
 import { leaveOf, ouvrable } from '@/lib/leave';
 import {
-  addDays, cap, contractMinutes, dayMonth, DEFAULT_PRESETS, parisParts, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
+  addDays, cap, contractMinutes, dayMonth, DEFAULT_PRESETS, fmtMin, parisParts, isDate, orgSearchKey, isTime, mondayOf, shiftMinutes, shortDay, today, weekDays, weekLabel, weekState, type Preset,
 } from '@/lib/util';
 
 export const dynamic = 'force-dynamic';
 
 // Qui gère, et quoi : le responsable voit tout ; un manager ne voit que les postes qu'on lui a confiés (et lui-même).
-type Ctx = { u: User; org: string; owner: boolean; all: boolean; postes: string[]; housekeeping: boolean };
+// access : l'accès du compte de direction (administrateur du groupe, direction, RH, comptabilité) ; null pour un manager d'équipe.
+type Ctx = { u: User; org: string; owner: boolean; all: boolean; postes: string[]; housekeeping: boolean; access: Access | null };
 
 async function manager(): Promise<Ctx> {
   const u = await currentUser();
   if (!u || !isBoss(u)) throw new AuthError('Connectez-vous avec un compte responsable ou manager.');
-  const owner = u.role === 'manager';
-  const postes = owner ? [] : (u.lead_postes || []).map(normPoste).filter(Boolean);
-  const all = owner || postes.length === 0;
+  const access = accessOf(u);
+  // « owner » : la direction (administrateur du groupe ou direction de l'établissement). La RH et la comptabilité voient toute l'équipe,
+  // mais seulement pour ce que leur accès permet (voir gate).
+  const owner = access === 'admin' || access === 'director';
+  const postes = u.role === 'manager' ? [] : (u.lead_postes || []).map(normPoste).filter(Boolean);
+  const all = u.role === 'manager' || postes.length === 0;
   const o = await one<{ housekeeping_poste: string; kind: string; floor_postes: string; kitchen_postes: string }>(
     'select housekeeping_poste, kind, floor_postes, kitchen_postes from orgs where id = $1', [u.org_id]);
   // Hôtel : l'effectif concerne les étages. Restaurant, café, commerce : la salle et la cuisine.
   const effPostes = activityOf(o?.kind).mode === 'rooms' ? splitPostes(o?.housekeeping_poste) : [...splitPostes(o?.floor_postes), ...splitPostes(o?.kitchen_postes)];
-  return { u, org: u.org_id, owner, all, postes, housekeeping: all || effPostes.some((p) => postes.includes(normPoste(p))) };
+  return { u, org: u.org_id, owner, all, postes, housekeeping: all || effPostes.some((p) => postes.includes(normPoste(p))), access };
 }
+
+// Ce que la RH et la comptabilité peuvent ouvrir et faire ; tout le reste est réservé à la direction et aux managers d'équipe.
+const ONLY: Record<'rh' | 'accountant', { views: string[]; actions: string[] }> = {
+  rh: {
+    views: ['week', 'month', 'team', 'pending', 'hours', 'activity', 'orgs', 'report', 'reports', 'closure'],
+    actions: ['employee-add', 'employee-update', 'employee-checked', 'employee-reset', 'employee-remove', 'request-accept', 'request-refuse',
+      'team-link', 'absence-set', 'absence-decide', 'cp-base-set', 'postes-bulk', 'org-switch'],
+  },
+  accountant: {
+    views: ['week', 'month', 'pending', 'hours', 'pilotage', 'orgs', 'report', 'reports', 'closure', 'group'],
+    actions: ['hours-validate', 'month-close', 'revenue', 'counter-reset', 'org-switch'],
+  },
+};
+function gate(c: Ctx, kind: 'views' | 'actions', name: string) {
+  if (c.access !== 'rh' && c.access !== 'accountant') return;
+  if (!ONLY[c.access][kind].includes(name)) throw new UserError(`Votre accès (${ACCESS_LABEL[c.access]}) ne permet pas ça. Demandez à la direction.`);
+}
+const direction = (c: Ctx) => { if (c.u.role !== 'manager') throw new UserError('Réservé à la direction.'); };
 
 const sees = (c: Ctx, p: { id: string; poste: string }) => c.all || p.id === c.u.id || c.postes.includes(normPoste(p.poste));
 
@@ -90,7 +113,7 @@ const isDirty = (s: Shift) =>
 
 function activeEmployees(orgId: string, start: string, end: string) {
   return q(
-    `select id, name, poste, contract, mission_start, mission_end, weekly_hours, minor, hire_date
+    `select id, name, poste, contract, mission_start, mission_end, weekly_hours, minor, hire_date, skills
        from users
       where org_id = $1 and role = 'employee' and active
         and not (contract = 'interim' and (mission_end < $2 or mission_start > $3))
@@ -144,7 +167,9 @@ async function weekView(c: Ctx, start: string) {
     alerts: checkWeek(start, employees as any, shifts.filter((s) => s.d_on && s.d_start && s.d_end) as any, asConvention(org?.convention), await history(orgId, start)),
     holidays: weekDays(start).map((day) => holidayOf(day)),
     absences: absRows.filter((r) => mine.has(r.user_id)),
-    canImport: c.all,
+    canImport: c.all && can.plan(c.access),
+    can: { plan: can.plan(c.access), team: can.team(c.access) },
+    closed: (await q<{ month: string }>(`select month from month_closures where org_id = $1 and status = 'closed' and month = any($2::text[])`, [orgId, [...new Set([start.slice(0, 7), end.slice(0, 7)])]])).map((r) => r.month),
     shortages: shortagesOf((await demandOf(c, start)).staffing),
     absRequests: await absRequestsOf(c),
     // Les indisponibilités de la semaine, jour par jour, et les échanges d'horaires à valider.
@@ -159,13 +184,15 @@ async function weekView(c: Ctx, start: string) {
 
 // Les missions d'extras à venir (et celles pourvues depuis peu), avec les personnes qui se sont proposées.
 async function missionsOf(c: Ctx) {
-  const ms = await q<any>(`select id, day, t_start, t_end, poste, places, note, status from missions
-                            where org_id = $1 and day >= $2 and status in ('open', 'filled') order by day, t_start limit 40`, [c.org, today()]);
+  const ms = await q<any>(`select m.id, m.day, m.t_start, m.t_end, m.poste, m.places, m.note, m.status, m.urgent, m.replaces_shift, m.invited, r.name as replaces_name
+                             from missions m left join users r on r.id = m.replaces_user
+                            where m.org_id = $1 and m.day >= $2 and m.status in ('open', 'filled') order by m.day, m.t_start limit 40`, [c.org, today()]);
   if (!ms.length) return [];
   const apps = await q<any>(`select a.mission_id, a.user_id, a.status, u.name, u.poste, u.contract, u.weekly_hours from mission_applicants a join users u on u.id = a.user_id
                               where a.mission_id = any($1::uuid[]) and a.status <> 'withdrawn' and u.active order by a.created_at`, [ms.map((m) => m.id)]);
   return ms.filter((m) => m.poste === '*' || c.all || c.postes.includes(normPoste(m.poste))).map((m) => ({
     id: m.id, day: m.day, start: m.t_start, end: m.t_end, poste: m.poste, places: m.places, note: m.note, status: m.status,
+    urgent: m.urgent, shiftId: m.replaces_shift, replaces: m.replaces_name, invited: (m.invited || []).length,
     applicants: apps.filter((a) => a.mission_id === m.id && sees(c, { id: a.user_id, poste: a.poste }))
       .map((a) => ({ userId: a.user_id, name: a.name, poste: a.poste, status: a.status, extra: Number(a.weekly_hours) === 0 })),
   }));
@@ -218,7 +245,7 @@ const toMin = (t: string) => { const [h, m] = t.split(':').map(Number); return h
 const money = (n: number) => Math.round(n * 100) / 100;
 
 async function pilotageView(c: Ctx, start: string) {
-  ownerOnly(c);
+  if (!can.costs(c.access)) throw new UserError('Les coûts sont réservés à la direction et à la comptabilité.');
   const orgId = c.org, end = addDays(start, 6), days = weekDays(start);
   const [people, shifts, rev, org] = await Promise.all([
     q<any>(`select id, name, poste, is_lead, hourly_cost from users where org_id = $1 and role = 'employee' and active order by name`, [orgId]),
@@ -309,13 +336,14 @@ async function peopleCount(orgId: string) {
 async function team(c: Ctx) {
   const rows = await q<any>(
     `select id, name, poste, contract, mission_start, mission_end, weekly_hours, badge_pin, invite_token,
-            (password_hash is not null) as activated, is_lead, lead_postes, hourly_cost, minor, hire_date, dpae_at, dpae_ref, onboarding, self_added_at, checked,
+            (password_hash is not null) as activated, is_lead, lead_postes, hourly_cost, minor, hire_date, dpae_at, dpae_ref, onboarding, self_added_at, checked, skills,
             (select count(*)::int from documents d where d.user_id = users.id) as docs,
             (select status from contracts k where k.user_id = users.id and k.status <> 'cancelled' order by k.created_at desc limit 1) as contract_status
        from users where org_id = $1 and role = 'employee' and active order by name`, [c.org]);
   const leaves = await leavesOf(c.org);
-  // Le coût horaire et le dossier d'embauche sont réservés à la direction.
-  return rows.filter((r) => sees(c, r)).map((r) => ({ ...(c.owner ? r : { ...r, hourly_cost: undefined, dpae_at: undefined, dpae_ref: undefined, onboarding: undefined, docs: undefined, contract_status: undefined }), leave: leaves.get(r.id) || null }));
+  // Le coût horaire et le dossier d'embauche sont réservés à la direction et à la RH.
+  const full = c.owner || c.access === 'rh';
+  return rows.filter((r) => sees(c, r)).map((r) => ({ ...(full ? r : { ...r, hourly_cost: undefined, dpae_at: undefined, dpae_ref: undefined, onboarding: undefined, docs: undefined, contract_status: undefined }), leave: leaves.get(r.id) || null }));
 }
 
 // Le solde de congés payés de chaque salarié (pas les intérimaires : leurs congés sont payés par l'agence).
@@ -405,21 +433,75 @@ function shortagesOf(st: Awaited<ReturnType<typeof staffingView>>) {
   })).filter((d) => d.items.length);
 }
 
-// Planning proposé : pour chaque manque (chambres, couverts, minimums), les personnes du poste libres, reposées,
-// disponibles et encore dans leurs heures de contrat, en commençant par celles qui en ont le moins. Rien n'est publié.
+// Peut-on donner cet horaire à cette personne ? Une raison en clair si non (absente, indisponible, repos trop court…).
+// Sert au planning automatique et au remplacement d'urgence. « hours » : refuser aussi ce qui dépasse le contrat de la semaine.
+type Why = { key: string; text: string } | null;
+const WHY_PLURAL: Record<string, [string, string]> = {
+  start: ['pas encore arrivée ou hors mission', 'pas encore arrivées ou hors mission'], absent: ['absente', 'absentes'], unavail: ['indisponible', 'indisponibles'],
+  minor: ['mineure (pas de nuit)', 'mineures (pas de nuit)'], same: ['travaille déjà ce jour-là', 'travaillent déjà ce jour-là'],
+  rest: ['n’aurait pas ses 11 h de repos', 'n’auraient pas leurs 11 h de repos'], six: ['a déjà 6 jours cette semaine', 'ont déjà 6 jours cette semaine'],
+  hours: ['a déjà ses heures de contrat', 'ont déjà leurs heures de contrat'],
+};
+async function checkerFor(c: Ctx, from: string, to: string) {
+  const a = addDays(mondayOf(from), -1), z = addDays(mondayOf(to), 7);
+  const plan = await q<{ user_id: string; day: string; d_start: string; d_end: string }>(
+    'select user_id, day, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on', [c.org, a, z]);
+  const absent = new Map((await q<{ user_id: string; day: string; code: string }>('select user_id, day, code from absences where org_id = $1 and day between $2 and $3', [c.org, a, z]))
+    .map((r) => [`${r.user_id}|${r.day}`, r.code]));
+  const unavail = await unavailOf(c.org);
+  const span = (x: string, y: string) => { const s0 = toMin(x); let s1 = toMin(y); if (s1 <= s0) s1 += 1440; return [s0, s1] as const; };
+  const weekMin = (id: string, day: string) => { const w = mondayOf(day), e = addDays(w, 6); return plan.filter((x) => x.user_id === id && x.day >= w && x.day <= e).reduce((t, x) => t + shiftMinutes(x.d_start, x.d_end), 0); };
+  const contractOf = (e: any, day: string) => contractMinutes(Number(e.weekly_hours), mondayOf(day), e.contract === 'interim' ? e.mission_start : null, e.contract === 'interim' ? e.mission_end : null);
+  const left = (e: any, day: string) => contractOf(e, day) - weekMin(e.id, day);
+  function why(e: any, day: string, st: string, en: string, opt: { hours: boolean }): Why {
+    if (e.hire_date && day < e.hire_date) return { key: 'start', text: `débute le ${dayMonth(e.hire_date)}` };
+    if (e.contract === 'interim' && (day < e.mission_start || day > e.mission_end)) return { key: 'start', text: 'hors de sa mission d’intérim' };
+    const abs = absent.get(`${e.id}|${day}`);
+    if (abs) return { key: 'absent', text: `absent ce jour-là (${absLabel(abs).toLowerCase()})` };
+    const un = clashOf(unavail, e.id, day, st, en);
+    if (un) return { key: 'unavail', text: `a dit ne pas être disponible ${unavailText(un)}` };
+    const [s0, s1] = span(st, en);
+    if (e.minor && (s1 > 22 * 60 || s0 < 6 * 60)) return { key: 'minor', text: 'moins de 18 ans : pas de travail de nuit' };
+    const mine = plan.filter((x) => x.user_id === e.id);
+    const same = mine.find((x) => x.day === day);
+    if (same) return { key: 'same', text: `travaille déjà ce jour-là (${same.d_start}–${same.d_end})` };
+    const rest = e.minor ? 12 * 60 : 11 * 60;
+    const prev = mine.find((x) => x.day === addDays(day, -1) && s0 + 1440 - span(x.d_start, x.d_end)[1] < rest);
+    if (prev) return { key: 'rest', text: `moins de ${rest / 60} h de repos après son service de la veille (fini à ${prev.d_end})` };
+    const next = mine.find((x) => x.day === addDays(day, 1) && span(x.d_start, x.d_end)[0] + 1440 - s1 < rest);
+    if (next) return { key: 'rest', text: `moins de ${rest / 60} h de repos avant son service du lendemain (à ${next.d_start})` };
+    const w = mondayOf(day);
+    if (new Set(mine.filter((x) => x.day >= w && x.day <= addDays(w, 6)).map((x) => x.day)).size >= 6) return { key: 'six', text: 'a déjà 6 jours de travail cette semaine' };
+    if (opt.hours) {
+      const l = left(e, day);
+      if (shiftMinutes(st, en) > l) return { key: 'hours', text: l > 0 ? `il ne lui reste que ${fmtMin(l)} sur son contrat cette semaine` : 'a déjà toutes ses heures de contrat cette semaine' };
+    }
+    return null;
+  }
+  return { why, left, contractOf, add: (user_id: string, day: string, d_start: string, d_end: string) => plan.push({ user_id, day, d_start, d_end }) };
+}
+
+/** « 12 personnes peuvent tenir ce poste : 8 travaillent déjà ce jour-là, 2 absentes… » */
+function whySummary(n: number, reasons: string[], poste: string) {
+  if (!n) return `Personne dans l’équipe n’a le poste « ${poste} » ni ne sait le tenir (compétences, dans Équipe).`;
+  const count = new Map<string, number>();
+  for (const k of reasons) count.set(k, (count.get(k) || 0) + 1);
+  const parts = [...count].sort((x, y) => y[1] - x[1]).map(([k, m]) => `${m} ${WHY_PLURAL[k]?.[m > 1 ? 1 : 0] || k}`);
+  return `${n} ${n > 1 ? 'personnes peuvent' : 'personne peut'} tenir ce poste : ${parts.join(', ')}.`;
+}
+
+// Planning proposé : pour chaque manque (chambres, couverts, minimums), les personnes du poste (puis celles qui savent le tenir)
+// libres, reposées, disponibles et encore dans leurs heures de contrat, en commençant par celles qui en ont le moins.
+// Chaque choix dit pourquoi ; chaque manque restant dit ce qui bloque. Rien n'est publié.
 async function autoPlan(c: Ctx, start: string) {
-  const { org, staffing } = await demandOf(c, start);
+  const { staffing } = await demandOf(c, start);
   const end = addDays(start, 6);
   const services: Service[] = staffing.services;
   const people = (await activeEmployees(c.org, start, end)).filter((e: any) => sees(c, e) && Number(e.weekly_hours) > 0);
-  const plan = (await q<{ user_id: string; day: string; d_start: string; d_end: string }>(
-    'select user_id, day, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on', [c.org, addDays(start, -1), addDays(end, 1)]));
   const hist = await q<{ d_start: string; d_end: string; poste: string }>(
     `select s.d_start, s.d_end, u.poste from shifts s join users u on u.id = s.user_id where s.org_id = $1 and s.day between $2 and $3 and s.d_on`, [c.org, addDays(start, -28), end]);
-  const absent = new Set((await q<{ user_id: string; day: string }>('select user_id, day from absences where org_id = $1 and day between $2 and $3', [c.org, start, end])).map((r) => `${r.user_id}|${r.day}`));
-  const unavail = await unavailOf(c.org);
   const presets: Preset[] = (await one<{ presets: Preset[] }>('select presets from orgs where id = $1', [c.org]))?.presets || [];
-  const span = (a: string, b: string) => { const x = toMin(a); let y = toMin(b); if (y <= x) y += 1440; return [x, y] as const; };
+  const chk = await checkerFor(c, start, end);
   // L'horaire habituel de ce poste à ce service (les 4 dernières semaines), sinon un horaire type, sinon le début du service + 7 h 30.
   const timesFor = (postes: string[], svc: Service): [string, string] => {
     const freq = new Map<string, number>();
@@ -428,44 +510,35 @@ async function autoPlan(c: Ctx, start: string) {
     if (best) return best[0].split('|') as [string, string];
     const p = presets.find((x) => covers({ start: x.start, end: x.end }, svc, services));
     if (p) return [p.start, p.end];
-    const [a, b] = span(svc.start, svc.end);
+    const a = toMin(svc.start); let b = toMin(svc.end); if (b <= a) b += 1440;
     const e = Math.min(b, a + 450) % 1440;
     return [svc.start, `${String(Math.floor(e / 60)).padStart(2, '0')}:${String(e % 60).padStart(2, '0')}`];
   };
-  const minutesOf = (id: string) => plan.filter((x) => x.user_id === id && x.day >= start && x.day <= end).reduce((t, x) => t + shiftMinutes(x.d_start, x.d_end), 0);
-  const contractOf = (e: any) => contractMinutes(Number(e.weekly_hours), start, e.contract === 'interim' ? e.mission_start : null, e.contract === 'interim' ? e.mission_end : null);
-  const okFor = (e: any, day: string, st: string, en: string) => {
-    if (e.hire_date && day < e.hire_date) return false;
-    if (e.contract === 'interim' && (day < e.mission_start || day > e.mission_end)) return false;
-    if (absent.has(`${e.id}|${day}`) || clashOf(unavail, e.id, day, st, en)) return false;
-    const [s0, s1] = span(st, en);
-    if (e.minor && (s1 > 22 * 60 || s0 < 6 * 60)) return false;
-    const mine = plan.filter((x) => x.user_id === e.id);
-    if (mine.some((x) => x.day === day)) return false;
-    const rest = e.minor ? 12 * 60 : 11 * 60;
-    if (mine.some((x) => x.day === addDays(day, -1) && s0 + 1440 - span(x.d_start, x.d_end)[1] < rest)) return false;
-    if (mine.some((x) => x.day === addDays(day, 1) && span(x.d_start, x.d_end)[0] + 1440 - s1 < rest)) return false;
-    if (new Set(mine.filter((x) => x.day >= start && x.day <= end).map((x) => x.day)).size >= 6) return false;
-    return minutesOf(e.id) + shiftMinutes(st, en) <= contractOf(e);
-  };
-  const proposals: { userId: string; name: string; poste: string; day: string; service: string; start: string; end: string; label: string }[] = [];
-  const missing: { day: string; service: string; poste: string; gap: number }[] = [];
+  const proposals: { userId: string; name: string; poste: string; day: string; service: string; start: string; end: string; label: string; why: string }[] = [];
+  const missing: { day: string; service: string; poste: string; gap: number; need: string; why: string }[] = [];
   for (const d of staffing.days) for (const v of d.services) for (const r of v.rows.filter((x: any) => x.gap > 0)) {
     const svc = services.find((x) => x.id === v.id)!;
     const [st, en] = timesFor(r.postes, svc);
     let need = r.gap;
-    const cands = people.filter((e: any) => r.postes.some((p: string) => samePoste(p, e.poste || '')))
-      .sort((a: any, b: any) => (contractOf(b) - minutesOf(b.id)) - (contractOf(a) - minutesOf(a.id)));
+    const main = (e: any) => r.postes.some((p: string) => mainPoste(e, p));
+    const cands = people.filter((e: any) => r.postes.some((p: string) => canDo(e, p)))
+      .sort((a: any, b: any) => Number(main(b)) - Number(main(a)) || chk.left(b, d.day) - chk.left(a, d.day));
+    const reasons: string[] = [];
     for (const e of cands as any[]) {
       if (!need) break;
-      if (!okFor(e, d.day, st, en)) continue;
-      plan.push({ user_id: e.id, day: d.day, d_start: st, d_end: en });
-      proposals.push({ userId: e.id, name: e.name, poste: r.poste, day: d.day, service: v.label, start: st, end: en, label: v.label });
+      const no = chk.why(e, d.day, st, en, { hours: true });
+      if (no) { reasons.push(no.key); continue; }
+      const rest = chk.left(e, d.day) - shiftMinutes(st, en);
+      chk.add(e.id, d.day, st, en);
+      const skill = !main(e) ? (e.skills || []).find((k: string) => r.postes.some((p: string) => samePoste(p, k))) : null;
+      proposals.push({
+        userId: e.id, name: e.name, poste: r.poste, day: d.day, service: v.label, start: st, end: en, label: v.label,
+        why: `${skill ? `sait aussi tenir « ${skill} » (compétence)` : `poste ${e.poste}`} · libre ce jour-là, repos respecté, disponible · il lui restera ${fmtMin(Math.max(0, rest))} sur ses ${fmtMin(chk.contractOf(e, d.day))} de la semaine`,
+      });
       need--;
     }
-    if (need) missing.push({ day: d.day, service: v.label, poste: r.poste, gap: need });
+    if (need) missing.push({ day: d.day, service: v.label, poste: r.poste, gap: need, need: r.reason || '', why: whySummary(cands.length, reasons, r.poste) });
   }
-  void org;
   return { proposals, missing };
 }
 
@@ -629,7 +702,7 @@ async function hoursView(c: Ctx, start: string) {
   }
   return {
     issues: issues.sort((a, b) => a.day.localeCompare(b.day)),
-    canValidate: start <= t,
+    canValidate: start <= t && c.access !== 'rh',
     convention: conv,
     realAlerts: checkReal(realPeople, sessions as any, conv),
     start, label: weekLabel(start), state: weekState(start),
@@ -652,15 +725,365 @@ async function hoursView(c: Ctx, start: string) {
   };
 }
 
+// ——— Clôture du mois ———————————————————————————————————————————————————————————
+const monthLabel = (m: string) => new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${m}-15T12:00:00Z`));
+const lastDayOf = (m: string) => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10);
+const isMonth = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(v);
+
+/** Un mois clôturé ne change plus : horaires, absences, validations. Pour corriger, on le rouvre (avec un motif). */
+async function assertOpen(c: Ctx, ...days: string[]) {
+  const ms = [...new Set(days.filter(isDate).map((d) => d.slice(0, 7)))];
+  if (!ms.length) return;
+  const r = await one<{ month: string }>(`select month from month_closures where org_id = $1 and status = 'closed' and month = any($2::text[]) order by month limit 1`, [c.org, ms]);
+  if (r) throw new UserError(`Le mois de ${monthLabel(r.month)} est clôturé : plus rien n’y change. Pour corriger, rouvrez-le dans Heures (avec un motif).`);
+}
+
+async function closureView(c: Ctx, month: string) {
+  const first = `${month}-01`, last = lastDayOf(month), t = today();
+  const days = daysBetween(first, last).length;
+  const [st, people] = await Promise.all([
+    one<any>(`select m.status, m.closed_at, m.reopened_at, m.reason, a.name as closed_by, b.name as reopened_by
+                from month_closures m left join users a on a.id = m.closed_by left join users b on b.id = m.reopened_by
+               where m.org_id = $1 and m.month = $2`, [c.org, month]),
+    q<any>(`select id, name, poste, contract, weekly_hours, mission_start, mission_end from users where org_id = $1 and role = 'employee' and active order by name`, [c.org]),
+  ]);
+  const mine = people.filter((p) => sees(c, p));
+  const ids = mine.map((p) => p.id);
+  const byId = new Map(mine.map((p) => [p.id, p]));
+  const first2 = (id: string) => (byId.get(id)?.name || '').split(' ')[0] || byId.get(id)?.name || '';
+  const [sessions, pub, abs, pending, vals, dirty] = await Promise.all([
+    sessionsFor(c.org, ids, first, days),
+    q<{ user_id: string; day: string; p_start: string; p_end: string }>('select user_id, day, p_start, p_end from shifts where org_id = $1 and day between $2 and $3 and p_on and user_id = any($4::uuid[])', [c.org, first, last, ids]),
+    q<{ user_id: string; day: string; code: string }>('select user_id, day, code from absences where org_id = $1 and day between $2 and $3 and user_id = any($4::uuid[])', [c.org, first, last, ids]),
+    q<any>(`select r.user_id, r.code, r.day_from, r.day_to from absence_requests r where r.org_id = $1 and r.status = 'pending' and r.day_from <= $3 and r.day_to >= $2 and r.user_id = any($4::uuid[])`, [c.org, first, last, ids]),
+    q<{ user_id: string; week_start: string }>('select user_id, week_start from hours_validations where org_id = $1 and week_start between $2 and $3', [c.org, addDays(mondayOf(first), 0), last]),
+    q<{ user_id: string; day: string }>(`select user_id, day from shifts where org_id = $1 and day between $2 and $3 and user_id = any($4::uuid[])
+        and (d_on is distinct from p_on or (d_on and (d_start is distinct from p_start or d_end is distinct from p_end)))`, [c.org, first, last, ids]),
+  ]);
+  const absent = new Set(abs.map((a) => `${a.user_id}|${a.day}`));
+  const missingEnd: string[] = [], noClock: string[] = [], odd: string[] = [];
+  for (const id of ids) {
+    const list = (sessions.get(id) || []).filter((x) => x.day >= first && x.day <= last);
+    for (const x of list) {
+      if (x.missingEnd) missingEnd.push(`${shortDay(x.day)} · ${first2(id)} : départ non badgé (arrivée à ${x.start})`);
+      else if (x.workMin > 12 * 60) odd.push(`${shortDay(x.day)} · ${first2(id)} : ${fmtMin(x.workMin)} badgées d’affilée`);
+    }
+    for (const sh of pub.filter((x) => x.user_id === id && x.day < t)) {
+      if (absent.has(`${id}|${sh.day}`)) continue;
+      if (!list.some((x) => x.day === sh.day)) noClock.push(`${shortDay(sh.day)} · ${first2(id)} : aucun pointage pour ${sh.p_start}–${sh.p_end}`);
+    }
+    for (const x of list) if (!pub.some((p) => p.user_id === id && p.day === x.day) && !x.missingEnd) odd.push(`${shortDay(x.day)} · ${first2(id)} : badgé sans horaire prévu (${x.start}–${x.end || '…'})`);
+  }
+  // Semaines à valider : celles qui se terminent dans le mois (comme l'export paie), pour les personnes qui ont badgé.
+  const weeks: string[] = [];
+  for (let w = mondayOf(first); addDays(w, 6) <= last; w = addDays(w, 7)) if (addDays(w, 6) >= first) weeks.push(w);
+  const toValidate: string[] = [];
+  let over = 0;
+  for (const w of weeks) {
+    const ws = await sessionsFor(c.org, ids, w);
+    for (const id of ids) {
+      const worked = (ws.get(id) || []).reduce((a, x) => a + x.workMin, 0);
+      if (!worked) continue;
+      const p = byId.get(id);
+      over += Math.max(0, worked - contractMinutes(Number(p.weekly_hours), w, p.contract === 'interim' ? p.mission_start : null, p.contract === 'interim' ? p.mission_end : null));
+      if (!vals.some((v) => v.user_id === id && v.week_start === w)) toValidate.push(`Semaine ${weekLabel(w)} · ${first2(id)}`);
+    }
+  }
+  const absDays = new Map<string, number>();
+  for (const a of abs) absDays.set(a.code, (absDays.get(a.code) || 0) + 1);
+  const checks = [
+    { key: 'noend', label: 'Départs non badgés', items: missingEnd, help: 'Fixez l’heure de départ avec la personne : sans elle, ces heures ne comptent pas.' },
+    { key: 'noclock', label: 'Horaires prévus sans aucun pointage', items: noClock, help: 'Oubli de badge ou absence à marquer au planning (un jour d’absence marqué ne compte pas).' },
+    { key: 'odd', label: 'Heures anormales', items: odd, help: 'Plus de 12 h d’affilée, ou badgé un jour sans horaire prévu.' },
+    { key: 'pending', label: 'Demandes d’absence sans réponse', items: pending.map((r) => `${first2(r.user_id)} : ${absLabel(r.code)} ${rangeText(r.day_from, r.day_to)}`), help: 'Acceptez ou refusez-les dans le Planning.' },
+    { key: 'validate', label: 'Heures pas encore validées', items: toValidate, help: 'Validez les semaines dans le tableau des heures.' },
+    { key: 'dirty', label: 'Changements de planning pas publiés', items: [...new Set(dirty.map((x) => `${shortDay(x.day)} · ${first2(x.user_id)}`))], help: 'Publiez-les ou annulez-les dans le Planning.' },
+  ].map((x) => ({ ...x, count: x.items.length, items: x.items.slice(0, 12) }));
+  const history = await q<any>(`select a.event_type, a.summary, a.after_value, a.created_at, u.name as by from planning_audit a left join users u on u.id = a.actor_id
+                                 where a.org_id = $1 and a.event_type in ('month-closed', 'month-reopened') and a.event_day = $2 order by a.created_at desc limit 20`, [c.org, first]);
+  return {
+    month, label: monthLabel(month), first, last,
+    closed: st?.status === 'closed', closedAt: st?.closed_at || null, closedBy: st?.closed_by || null, reopenedAt: st?.reopened_at || null, reopenedBy: st?.reopened_by || null, reason: st?.reason || '',
+    over: fmtMin(over), absences: [...absDays].map(([code, n]) => `${absLabel(code)} : ${n} jour${n > 1 ? 's' : ''}`),
+    checks, issues: checks.reduce((a, x) => a + x.count, 0),
+    canClose: c.u.role === 'manager' && can.close(c.access) && month < t.slice(0, 7), canReopen: can.reopen(c.access), ended: month < t.slice(0, 7),
+    history: history.map((h) => ({ type: h.event_type, at: h.created_at, by: h.by, text: h.after_value })),
+  };
+}
+
+// ——— Remplacement d'urgence ——————————————————————————————————————————————————————
+async function shiftForReplace(c: Ctx, id: unknown) {
+  const sh = await one<any>(`select s.id, s.user_id, s.day, s.d_on, s.d_start, s.d_end, s.d_label, s.p_on, s.p_start, s.p_end, s.p_label, u.name, u.poste, u.is_lead
+                               from shifts s join users u on u.id = s.user_id where s.id::text = $1 and s.org_id = $2`, [String(id || ''), c.org]);
+  if (!sh || !sees(c, { id: sh.user_id, poste: sh.poste })) throw new UserError('Horaire introuvable.');
+  const start = sh.d_on ? sh.d_start : sh.p_start, end = sh.d_on ? sh.d_end : sh.p_end;
+  if (!start || !end) throw new UserError('Horaire introuvable.');
+  return { ...sh, start, end, label: (sh.d_on ? sh.d_label : sh.p_label) || '' };
+}
+
+async function replaceView(c: Ctx, sh: any) {
+  const people = (await activeEmployees(c.org, sh.day, sh.day)).filter((e: any) => sees(c, e) && e.id !== sh.user_id);
+  const chk = await checkerFor(c, sh.day, sh.day);
+  const m = await one<any>(`select id, status, invited from missions where replaces_shift = $1 and status = 'open' order by created_at desc limit 1`, [sh.id]);
+  const apps = m ? await q<{ user_id: string; status: string }>(`select user_id, status from mission_applicants where mission_id = $1`, [m.id]) : [];
+  const rows = people.map((e: any) => {
+    const no = chk.why(e, sh.day, sh.start, sh.end, { hours: false });
+    const l = chk.left(e, sh.day) - shiftMinutes(sh.start, sh.end);
+    const extra = Number(e.weekly_hours) === 0;
+    const skill = !mainPoste(e, sh.poste) ? (e.skills || []).find((k: string) => samePoste(k, sh.poste)) || null : null;
+    return {
+      id: e.id, name: e.name, poste: e.poste, extra, match: mainPoste(e, sh.poste) ? 'poste' : skill ? 'skill' : 'other', skill,
+      ok: !no, why: no?.text || '',
+      warn: !no && !extra && l < 0 ? `dépasserait son contrat de ${fmtMin(-l)} cette semaine (heures en plus)` : '',
+      asked: !!m && (m.invited || []).includes(e.id), answer: apps.find((x) => x.user_id === e.id)?.status || null,
+      left: l,
+    };
+  }).sort((a: any, b: any) => Number(b.ok) - Number(a.ok) || (a.match === 'poste' ? 0 : a.match === 'skill' ? 1 : 2) - (b.match === 'poste' ? 0 : b.match === 'skill' ? 1 : 2) || b.left - a.left);
+  return {
+    shift: { id: sh.id, userId: sh.user_id, name: sh.name, poste: sh.poste, day: sh.day, start: sh.start, end: sh.end, label: sh.label, removed: !sh.d_on, published: sh.p_on },
+    mission: m ? { id: m.id } : null,
+    eligible: rows.filter((r: any) => r.match !== 'other'),
+    others: rows.filter((r: any) => r.match === 'other' && r.ok),
+  };
+}
+
+/** Le remplaçant prend l'horaire (publié tout de suite) ; l'horaire de la personne remplacée disparaît. Les deux sont prévenus. */
+async function doReplace(c: Ctx, sh: any, e: any, origin: string) {
+  await assertOpen(c, sh.day);
+  if (await one('select 1 from shifts where user_id = $1 and day = $2 and (d_on or p_on)', [e.id, sh.day])) throw new UserError(`${e.name} travaille déjà ce jour-là.`);
+  if (await one('select 1 from absences where user_id = $1 and day = $2', [e.id, sh.day])) throw new UserError(`${e.name} est absent ce jour-là.`);
+  const when = `${rangeText(sh.day, sh.day)}, ${sh.start}–${sh.end}`;
+  await tx(async (k) => {
+    // Les demandes de remplacement envoyées pour cet horaire (avant qu'il disparaisse).
+    const ms = (await k.query(`select id from missions where replaces_shift = $1 and status = 'open'`, [sh.id])).rows.map((r: any) => r.id);
+    await k.query(`insert into shifts(org_id, user_id, day, d_start, d_end, d_label, p_on, p_start, p_end, p_label) values ($1, $2, $3, $4, $5, 'Remplacement', true, $4, $5, 'Remplacement')`,
+      [c.org, e.id, sh.day, sh.start, sh.end]);
+    await k.query('delete from shifts where id = $1', [sh.id]);
+    for (const id of ms) {
+      await k.query(`update missions set status = 'filled' where id = $1`, [id]);
+      await k.query(`insert into mission_applicants(mission_id, user_id, status) values ($1, $2, 'chosen') on conflict (mission_id, user_id) do update set status = 'chosen'`, [id, e.id]);
+      await k.query(`update mission_applicants set status = 'not_chosen' where mission_id = $1 and user_id <> $2 and status = 'applied'`, [id, e.id]);
+    }
+    await k.query('insert into notifications(org_id, user_id, week_start, title, body) values ($1, $2, null, $3, $4), ($1, $5, null, $6, $7)',
+      [c.org, e.id, 'Remplacement confirmé', `Vous remplacez ${sh.name} ${when}. L’horaire est dans votre planning.`,
+        sh.user_id, 'Vous êtes remplacé', `${e.name} vous remplace ${when}. Cet horaire n’est plus dans votre planning.`]);
+  });
+  await sendPush([e.id], { title: 'Remplacement confirmé', body: `Vous remplacez ${sh.name.split(' ')[0]} ${when}.`, url: '/espace#planning' }, origin).catch(() => 0);
+  await sendPush([sh.user_id], { title: 'Vous êtes remplacé', body: `${e.name.split(' ')[0]} vous remplace ${when}.`, url: '/espace#planning' }, origin).catch(() => 0);
+  await audit(c, { type: 'replaced', target: e.id, day: sh.day, summary: `Remplacement · ${e.name} à la place de ${sh.name}`, before: `${sh.name} ${sh.start}–${sh.end}`, after: `${e.name} ${sh.start}–${sh.end}` });
+  return { when };
+}
+
+// ——— Vue du groupe et rapports ——————————————————————————————————————————————————
+function periodOf(p: URLSearchParams) {
+  let from = p.get('from') || '', to = p.get('to') || '';
+  if (!isDate(from) || !isDate(to)) { to = today(); from = `${to.slice(0, 7)}-01`; }
+  if (to < from) [from, to] = [to, from];
+  if (daysBetween(from, to).length > 372) throw new UserError('Une période d’un an au plus.');
+  return { from, to, days: daysBetween(from, to).length };
+}
+
+async function orgFigures(orgId: string, from: string, to: string) {
+  const days = daysBetween(from, to).length;
+  const [org, people, shifts, abs, occ, rev] = await Promise.all([
+    one<any>('select id, name, kind, city from orgs where id = $1', [orgId]),
+    q<any>(`select id, poste, weekly_hours, contract, mission_start, mission_end, hourly_cost, hire_date, created_at::date as created from users where org_id = $1 and role = 'employee' and active`, [orgId]),
+    q<{ user_id: string; d_start: string; d_end: string }>('select user_id, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on', [orgId, from, to]),
+    q<{ n: number }>('select count(*)::int as n from absences where org_id = $1 and day between $2 and $3', [orgId, from, to]),
+    one<{ rooms: number }>('select coalesce(sum(departs + recouches), 0)::int as rooms from occupancy where org_id = $1 and day between $2 and $3', [orgId, from, to]),
+    one<{ ca: number; n: number }>('select coalesce(sum(coalesce(actual, forecast)), 0)::float as ca, count(coalesce(actual, forecast))::int as n from revenue where org_id = $1 and day between $2 and $3', [orgId, from, to]),
+  ]);
+  const cost = new Map(people.map((p) => [p.id, p.hourly_cost == null ? null : Number(p.hourly_cost)]));
+  let plannedMin = 0, plannedCost = 0, costKnown = true;
+  for (const s of shifts) {
+    const m = shiftMinutes(s.d_start, s.d_end); plannedMin += m;
+    const k = cost.get(s.user_id); if (k == null) costKnown = false; else plannedCost += (m / 60) * k;
+  }
+  const sessions = await sessionsFor(orgId, null, from, days);
+  let badgedMin = 0, badgedCost = 0, over = 0;
+  for (const [uid, list] of sessions) {
+    const inRange = list.filter((x) => x.day >= from && x.day <= to);
+    const w = inRange.reduce((a, x) => a + x.workMin, 0); badgedMin += w;
+    const k = cost.get(uid); if (k != null) badgedCost += (w / 60) * k;
+  }
+  // Heures sup : semaines entières de la période (badgé au-delà du contrat).
+  for (let wk = mondayOf(from); addDays(wk, 6) <= to; wk = addDays(wk, 7)) {
+    if (wk < from) continue;
+    for (const p of people) {
+      const worked = (sessions.get(p.id) || []).filter((x) => x.day >= wk && x.day <= addDays(wk, 6)).reduce((a, x) => a + x.workMin, 0);
+      if (worked) over += Math.max(0, worked - contractMinutes(Number(p.weekly_hours), wk, p.contract === 'interim' ? p.mission_start : null, p.contract === 'interim' ? p.mission_end : null));
+    }
+  }
+  const mass = badgedMin > 0 ? badgedCost : plannedCost;
+  return {
+    id: orgId, name: org?.name || '', kind: org?.kind || '', city: org?.city || '',
+    people: people.length, plannedMin, badgedMin, overMin: over,
+    plannedCost: money(plannedCost), badgedCost: money(badgedCost), costKnown,
+    absenceDays: abs[0]?.n || 0, absenceRate: people.length ? Math.round(((abs[0]?.n || 0) / (people.length * days)) * 1000) / 10 : 0,
+    rooms: occ?.rooms || 0, costPerRoom: occ?.rooms ? money(mass / occ.rooms) : null,
+    revenue: rev?.n ? money(rev.ca) : null, ratio: rev?.n && rev.ca > 0 ? Math.round((mass / rev.ca) * 1000) / 10 : null,
+  };
+}
+
+const h2 = (min: number) => Math.round((min / 60) * 100) / 100;
+type Report = { title: string; columns: string[]; rows: (string | number | null)[][]; note?: string };
+const REPORTS: { id: string; label: string; costs?: boolean; owner?: boolean }[] = [
+  { id: 'hours', label: 'Heures par salarié' },
+  { id: 'postes', label: 'Heures et coûts par poste' },
+  { id: 'overtime', label: 'Heures supplémentaires par semaine' },
+  { id: 'absences', label: 'Absences' },
+  { id: 'headcount', label: 'Évolution des effectifs' },
+  { id: 'rooms', label: 'Productivité des étages (hôtel)' },
+  { id: 'changes', label: 'Historique des changements' },
+  { id: 'access', label: 'Consultations des dossiers salariés', owner: true },
+];
+
+async function reportFor(c: Ctx, orgId: string, kind: string, from: string, to: string): Promise<Report> {
+  const days = daysBetween(from, to).length;
+  const allPeople = await q<any>(`select id, name, poste, contract, weekly_hours, mission_start, mission_end, hourly_cost, hire_date, created_at::date as created, active, left_at
+                                    from users where org_id = $1 and role = 'employee' order by name`, [orgId]);
+  // Un manager d'équipe ne voit que les personnes de ses postes (dans son établissement).
+  const people = allPeople.filter((p) => p.active && (orgId !== c.org || sees(c, p)));
+  const ids = people.map((p) => p.id);
+  const costs = can.costs(c.access);
+  const contractOf = (p: any, wk: string) => contractMinutes(Number(p.weekly_hours), wk, p.contract === 'interim' ? p.mission_start : null, p.contract === 'interim' ? p.mission_end : null);
+  if (kind === 'hours' || kind === 'postes' || kind === 'overtime') {
+    const [shifts, abs] = await Promise.all([
+      q<{ user_id: string; day: string; d_start: string; d_end: string }>('select user_id, day, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on and user_id = any($4::uuid[])', [orgId, from, to, ids]),
+      q<{ user_id: string }>('select user_id from absences where org_id = $1 and day between $2 and $3 and user_id = any($4::uuid[])', [orgId, from, to, ids]),
+    ]);
+    const sessions = await sessionsFor(orgId, ids, from, days);
+    const worked = (id: string, a = from, b = to) => (sessions.get(id) || []).filter((x) => x.day >= a && x.day <= b).reduce((t, x) => t + x.workMin, 0);
+    const planned = (id: string) => shifts.filter((s) => s.user_id === id).reduce((t, s) => t + shiftMinutes(s.d_start, s.d_end), 0);
+    const weeks: string[] = [];
+    for (let wk = mondayOf(from); addDays(wk, 6) <= to; wk = addDays(wk, 7)) if (wk >= from) weeks.push(wk);
+    const overOf = (p: any) => weeks.reduce((t, wk) => { const w = worked(p.id, wk, addDays(wk, 6)); return t + (w ? Math.max(0, w - contractOf(p, wk)) : 0); }, 0);
+    if (kind === 'hours') {
+      return {
+        title: 'Heures par salarié', columns: ['Nom', 'Poste', 'Contrat (h/sem.)', 'Heures prévues', 'Heures badgées', 'Écart badgé − prévu', 'Heures sup (semaines entières)', 'Jours travaillés', 'Jours d’absence'],
+        rows: people.map((p) => {
+          const pl = planned(p.id), w = worked(p.id);
+          return [p.name, p.poste || '', Number(p.weekly_hours), h2(pl), h2(w), h2(w - pl), h2(overOf(p)),
+            new Set((sessions.get(p.id) || []).filter((x) => x.day >= from && x.day <= to).map((x) => x.day)).size, abs.filter((a) => a.user_id === p.id).length];
+        }),
+        note: 'Heures en décimal (7,5 = 7 h 30). Heures prévues : planning en cours (publié ou non).',
+      };
+    }
+    if (kind === 'overtime') {
+      const rows: (string | number)[][] = [];
+      for (const wk of weeks) for (const p of people) {
+        const w = worked(p.id, wk, addDays(wk, 6));
+        if (!w) continue;
+        const k = contractOf(p, wk);
+        if (w > k) rows.push([weekLabel(wk), p.name, p.poste || '', h2(k), h2(w), h2(w - k)]);
+      }
+      return { title: 'Heures supplémentaires par semaine', columns: ['Semaine', 'Nom', 'Poste', 'Contrat (h)', 'Badgé (h)', 'En plus (h)'], rows, note: weeks.length ? 'Seulement les semaines entières de la période.' : 'Choisissez une période d’au moins une semaine entière (lundi au dimanche).' };
+    }
+    const groups = new Map<string, any[]>();
+    for (const p of people) { const k = (p.poste || 'Sans poste').trim(); const g = [...groups.keys()].find((x) => samePoste(x, k)); groups.set(g || k, [...(groups.get(g || k) || []), p]); }
+    return {
+      title: 'Heures et coûts par poste', columns: ['Poste', 'Personnes', 'Heures prévues', 'Heures badgées', 'Heures sup', ...(costs ? ['Coût prévu (€)', 'Coût badgé (€)'] : [])],
+      rows: sortPostes([...groups.keys()]).map((k) => {
+        const g = groups.get(k)!;
+        const pl = g.reduce((t, p) => t + planned(p.id), 0), w = g.reduce((t, p) => t + worked(p.id), 0);
+        const cost = (min: (p: any) => number) => g.some((p) => p.hourly_cost == null) ? null : money(g.reduce((t, p) => t + (min(p) / 60) * Number(p.hourly_cost), 0));
+        return [k, g.length, h2(pl), h2(w), h2(g.reduce((t, p) => t + overOf(p), 0)), ...(costs ? [cost((p) => planned(p.id)), cost((p) => worked(p.id))] : [])];
+      }),
+      note: costs ? 'Coût vide : au moins une personne du poste n’a pas de coût horaire (fiche, dans Équipe).' : undefined,
+    };
+  }
+  if (kind === 'absences') {
+    const rows = await q<any>(`select a.user_id, a.day, a.code from absences a where a.org_id = $1 and a.day between $2 and $3 and a.user_id = any($4::uuid[]) order by a.user_id, a.day`, [orgId, from, to, ids]);
+    const name = new Map(people.map((p) => [p.id, p]));
+    const out: (string | number)[][] = [];
+    let cur: any = null;
+    for (const r of rows) {
+      if (cur && cur.user_id === r.user_id && cur.code === r.code && addDays(cur.to, 1) === r.day) { cur.to = r.day; cur.n++; continue; }
+      if (cur) out.push([name.get(cur.user_id)?.name, name.get(cur.user_id)?.poste || '', absLabel(cur.code), cur.from, cur.to, cur.n]);
+      cur = { user_id: r.user_id, code: r.code, from: r.day, to: r.day, n: 1 };
+    }
+    if (cur) out.push([name.get(cur.user_id)?.name, name.get(cur.user_id)?.poste || '', absLabel(cur.code), cur.from, cur.to, cur.n]);
+    return { title: 'Absences', columns: ['Nom', 'Poste', 'Type', 'Du', 'Au', 'Jours'], rows: out };
+  }
+  if (kind === 'headcount') {
+    const rows: (string | number)[][] = [];
+    const startOfP = (p: any) => p.hire_date || p.created;
+    for (let wk = mondayOf(from); wk <= to; wk = addDays(wk, 7)) {
+      const end = addDays(wk, 6);
+      const here = allPeople.filter((p) => (p.active || (p.left_at && p.left_at >= wk)) && startOfP(p) <= end && (p.contract !== 'interim' || (p.mission_start <= end && p.mission_end >= wk)));
+      rows.push([weekLabel(wk), here.filter((p) => p.contract !== 'interim').length, here.filter((p) => p.contract === 'interim').length, here.length,
+        allPeople.filter((p) => startOfP(p) >= wk && startOfP(p) <= end).length, allPeople.filter((p) => p.left_at && p.left_at >= wk && p.left_at <= end).length]);
+    }
+    return { title: 'Évolution des effectifs', columns: ['Semaine', 'Salariés', 'Intérimaires', 'Total', 'Arrivées', 'Départs'], rows, note: 'Départs : comptés depuis que Relève note la date de départ (personne retirée de l’équipe).' };
+  }
+  if (kind === 'rooms') {
+    const o = await one<any>('select kind, housekeeping_poste from orgs where id = $1', [orgId]);
+    const hk = splitPostes(o?.housekeeping_poste);
+    const [occ, shifts] = await Promise.all([
+      q<any>('select day, departs, recouches from occupancy where org_id = $1 and day between $2 and $3 order by day', [orgId, from, to]),
+      q<any>('select s.day, s.d_start, s.d_end, u.poste from shifts s join users u on u.id = s.user_id where s.org_id = $1 and s.day between $2 and $3 and s.d_on', [orgId, from, to]),
+    ]);
+    return {
+      title: 'Productivité des étages', columns: ['Jour', 'Départs', 'Recouches', 'Chambres', 'Personnes aux étages', 'Chambres par personne', 'Heures aux étages'],
+      rows: daysBetween(from, to).map((day) => {
+        const x = occ.find((r) => r.day === day);
+        const mine = shifts.filter((s) => s.day === day && hk.some((p) => samePoste(p, s.poste || '')));
+        const rooms = x ? x.departs + x.recouches : 0;
+        return [day, x?.departs ?? 0, x?.recouches ?? 0, rooms, mine.length, mine.length ? Math.round((rooms / mine.length) * 10) / 10 : null, h2(mine.reduce((t, s) => t + shiftMinutes(s.d_start, s.d_end), 0))];
+      }).filter((r) => r[3] || r[4]),
+      note: activityOf(o?.kind).mode !== 'rooms' ? 'Rapport prévu pour un hôtel (chambres à faire).' : `Postes comptés aux étages : ${hk.join(', ') || '—'}.`,
+    };
+  }
+  if (kind === 'changes') {
+    const rows = await q<any>(`select a.created_at, a.summary, a.before_value, a.after_value, actor.name as actor, target.name as target
+                                 from planning_audit a left join users actor on actor.id = a.actor_id left join users target on target.id = a.target_user_id
+                                where a.org_id = $1 and a.created_at >= $2::date and a.created_at < $3::date + 1 and ($4::boolean or a.target_user_id = any($5::uuid[]))
+                                order by a.created_at desc limit 5000`, [orgId, from, to, c.all, ids]);
+    return { title: 'Historique des changements', columns: ['Date', 'Par', 'Pour', 'Changement', 'Avant', 'Après'],
+      rows: rows.map((r) => [new Date(r.created_at).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }), r.actor || '', r.target || '', r.summary, r.before_value, r.after_value]) };
+  }
+  if (kind === 'access') {
+    if (!c.owner) throw new UserError('Réservé à la direction.');
+    const rows = await q<any>(`select l.at, l.kind, l.detail, a.name as actor, t.name as target from access_log l left join users a on a.id = l.actor_id left join users t on t.id = l.target_user_id
+                                where l.org_id = $1 and l.at >= $2::date and l.at < $3::date + 1 order by l.at desc limit 5000`, [orgId, from, to]);
+    const KIND: Record<string, string> = { dossier: 'Dossier ouvert', document: 'Document ouvert', contrat: 'Contrat ouvert', export: 'Export de toutes les données' };
+    return { title: 'Consultations des dossiers salariés', columns: ['Date', 'Par', 'Dossier de', 'Quoi', 'Détail'],
+      rows: rows.map((r) => [new Date(r.at).toLocaleString('fr-FR', { timeZone: 'Europe/Paris' }), r.actor || '', r.target || '', KIND[r.kind] || r.kind, r.detail]) };
+  }
+  throw new UserError('Rapport inconnu.');
+}
+
+// ——— Accès de la direction ————————————————————————————————————————————————————————
+async function directionOf(c: Ctx) {
+  const rows = await q<any>(
+    `select u.id, u.name, u.access, u.org_id, (u.password_hash is not null) as activated, u.invite_token, u.totp_on,
+            (select count(*)::int from org_access a where a.user_id = u.id) as orgs
+       from users u where u.active and u.role = 'manager' and (u.org_id = $1 or u.id in (select user_id from org_access where org_id = $1))
+      order by u.created_at`, [c.org]);
+  return rows.map((r) => ({ id: r.id, name: r.name, access: asAccess(r.access), label: ACCESS_LABEL[asAccess(r.access)], activated: r.activated,
+    invite: c.owner && !r.activated ? r.invite_token : null, orgs: Math.max(1, r.orgs), totp: r.totp_on, me: r.id === c.u.id, here: r.org_id === c.org }));
+}
+
+async function directionTarget(c: Ctx, id: unknown) {
+  if (!c.owner) throw new UserError('Réservé à la direction.');
+  const t = await one<any>(`select id, name, access, org_id from users where id::text = $1 and active and role = 'manager'
+                              and (org_id = $2 or id in (select user_id from org_access where org_id = $2))`, [String(id || ''), c.org]);
+  if (!t) throw new UserError('Accès introuvable.');
+  if (t.id === c.u.id) throw new UserError('Vous ne pouvez pas changer votre propre accès.');
+  if (asAccess(t.access) === 'admin' && c.access !== 'admin') throw new UserError("Seul un administrateur du groupe modifie l'accès d'un autre administrateur.");
+  return t;
+}
+
 export const GET = guard(async (req) => {
   const c = await manager();
   const p = new URL(req.url).searchParams;
   const start = startOf(p.get('start'));
+  gate(c, 'views', p.get('view') || '');
   switch (p.get('view')) {
     case 'week': return ok(await weekView(c, start));
     case 'orgs': {
       // Plusieurs établissements : ceux que ce compte de direction peut ouvrir, avec l'essentiel de la semaine pour chacun.
-      ownerOnly(c);
+      direction(c);
       const ids = await orgIdsOf(c);
       const end = addDays(start, 6);
       const rows = await q<any>(
@@ -691,8 +1114,9 @@ export const GET = guard(async (req) => {
     }
     case 'team': return ok({
       team: await team(c), requests: await requests(c.org),
-      direction: await q("select id, name from users where org_id = $1 and role = 'manager' and active order by created_at", [c.org]),
-      me: { id: c.u.id, owner: c.owner, all: c.all, postes: c.u.lead_postes || [] },
+      direction: await directionOf(c),
+      me: { id: c.u.id, owner: c.owner, all: c.all, postes: c.u.lead_postes || [], access: c.access, admin: c.access === 'admin', dossiers: can.dossiers(c.access), cost: c.owner || c.access === 'rh',
+        orgs: c.owner ? await q<{ id: string; name: string }>('select id, name from orgs where id = any($1::uuid[]) order by name', [await orgIdsOf(c)]) : [] },
       // Le lien d'inscription de l'équipe : seule la direction le voit et le gère.
       teamToken: c.owner ? (await one<{ team_token: string | null }>('select team_token from orgs where id = $1', [c.org]))?.team_token ?? null : undefined,
     });
@@ -701,6 +1125,42 @@ export const GET = guard(async (req) => {
       return ok({ pending: (await requests(c.org)).length + fresh, absences: (await absRequestsOf(c)).length + (await swapsOf(c)).length });
     }
     case 'effectif': return ok(await effectifView(c, start));
+    case 'replace': {
+      if (!can.plan(c.access)) throw new UserError('Réservé à la direction et aux managers.');
+      return ok(await replaceView(c, await shiftForReplace(c, p.get('shiftId'))));
+    }
+    case 'closure': {
+      const m = isMonth(p.get('month')) ? p.get('month')! : (() => { const d = new Date(Date.UTC(+today().slice(0, 4), +today().slice(5, 7) - 2, 15)); return d.toISOString().slice(0, 7); })();
+      return ok(await closureView(c, m));
+    }
+    case 'group': {
+      // Comparer les établissements du groupe sur une même période.
+      if (!can.costs(c.access)) throw new UserError('Réservé à la direction et à la comptabilité.');
+      const { from, to } = periodOf(p);
+      const ids = c.u.role === 'manager' ? await orgIdsOf(c) : [c.org];
+      const rows = [];
+      for (const id of ids) rows.push(await orgFigures(id, from, to));
+      return ok({ from, to, current: c.org, rows: rows.sort((a, b) => a.name.localeCompare(b.name, 'fr')) });
+    }
+    case 'report': {
+      const { from, to } = periodOf(p);
+      const kind = p.get('kind') || 'hours';
+      const def = REPORTS.find((r) => r.id === kind);
+      if (!def || (def.owner && !c.owner)) throw new UserError('Rapport inconnu.');
+      const ids = p.get('scope') === 'group' && c.u.role === 'manager' ? await orgIdsOf(c) : [c.org];
+      const names = new Map((await q<{ id: string; name: string }>('select id, name from orgs where id = any($1::uuid[])', [ids])).map((o) => [o.id, o.name]));
+      let out: Report | null = null;
+      for (const id of ids) {
+        const r = await reportFor(c, id, kind, from, to);
+        if (ids.length === 1) { out = r; break; }
+        out = out ? { ...out, rows: [...out.rows, ...r.rows.map((x) => [names.get(id) || '', ...x])] } : { ...r, columns: ['Établissement', ...r.columns], rows: r.rows.map((x) => [names.get(id) || '', ...x]) };
+      }
+      return ok({ ...out, from, to, kinds: REPORTS.filter((r) => !r.owner || c.owner).map((r) => ({ id: r.id, label: r.label })), group: ids.length > 1 });
+    }
+    case 'reports': {
+      const groups = c.u.role === 'manager' ? (await orgIdsOf(c)).length : 1;
+      return ok({ kinds: REPORTS.filter((r) => !r.owner || c.owner).map((r) => ({ id: r.id, label: r.label })), group: groups > 1, costs: can.costs(c.access) });
+    }
     case 'hours': return ok(await hoursView(c, start));
     case 'pilotage': return ok(await pilotageView(c, start));
     case 'activity': {
@@ -722,6 +1182,7 @@ export const GET = guard(async (req) => {
         org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo, convention, ratio_target, legal, plan, address, postcode from orgs where id = $1', [c.org]),
         conventions: CONVENTIONS,
         people: await peopleCount(c.org),
+        me: { access: c.access, admin: c.access === 'admin', totp: c.u.totp_on, name: c.u.name },
       });
     default: return fail('Vue inconnue.');
   }
@@ -763,10 +1224,23 @@ function employeeFields(b: any) {
   return { name, poste, contract, weekly, ms, me };
 }
 
+// Compétences : d'autres postes que la personne sait tenir (8 au plus, sans son poste principal).
+function skillsFrom(v: unknown, poste: string) {
+  const raw: string[] = Array.isArray(v) ? v.map((x) => str(x, 40)).filter(Boolean) : [];
+  const out: string[] = [];
+  for (const x of raw) if (!samePoste(x, poste) && !out.some((y) => samePoste(y, x))) out.push(x);
+  return out.slice(0, 8);
+}
+/** La personne peut tenir ce poste : c'est le sien, ou une de ses compétences. */
+const canDo = (e: { poste?: string; skills?: string[] | null }, poste: string) =>
+  samePoste(e.poste || '', poste) || (e.skills || []).some((k) => samePoste(k, poste));
+const mainPoste = (e: { poste?: string }, poste: string) => samePoste(e.poste || '', poste);
+
 export const POST = guard(async (req) => {
   const c = await manager();
   const org = c.org;
   const b = await readBody(req);
+  gate(c, 'actions', String(b.action || ''));
 
   switch (b.action) {
     case 'shift-save': {
@@ -777,6 +1251,7 @@ export const POST = guard(async (req) => {
         throw new UserError(`${e.name} n'est pas en mission ce jour-là.`);
       if ((e as any).hire_date && b.day < (e as any).hire_date)
         throw new UserError(`${e.name} débute le ${dayMonth((e as any).hire_date)} : pas d'horaire avant cette date. Pour un début plus tôt, changez la date d'embauche dans sa fiche (Équipe).`);
+      await assertOpen(c, b.day);
       const label = str(b.label, 30);
       const previous = b.id ? await one<any>(
         'select d_on, d_start, d_end, d_label from shifts where id::text = $1 and org_id = $2 and user_id = $3',
@@ -828,6 +1303,7 @@ export const POST = guard(async (req) => {
       if ((e as any).hire_date && b.day < (e as any).hire_date) throw new UserError(`${e.name} débute le ${dayMonth((e as any).hire_date)}.`);
       if (await one('select 1 from absences where user_id = $1 and day = $2', [e.id, b.day])) throw new UserError(`${e.name} est absent ce jour-là.`);
       if (src.user_id === e.id && src.day === b.day && !b.copy) return ok({ moved: false });
+      await assertOpen(c, src.day, b.day);
       const who = await one<{ name: string }>('select name from users where id = $1', [src.user_id]);
       await tx(async (k) => {
         await k.query('insert into shifts(org_id, user_id, day, d_start, d_end, d_label) values ($1, $2, $3, $4, $5, $6)', [org, e.id, b.day, src.d_start, src.d_end, src.d_label]);
@@ -849,6 +1325,7 @@ export const POST = guard(async (req) => {
            from shifts s join users u on u.id = s.user_id
           where s.id::text = $1 and s.org_id = $2`, [id, org]);
       if (!owner || !sees(c, owner)) throw new UserError('Horaire introuvable.');
+      await assertOpen(c, owner.day);
       const beforeValue = owner.d_start && owner.d_end ? `${owner.d_start}–${owner.d_end}` : '';
       const gone = await q('delete from shifts where id::text = $1 and org_id = $2 and p_on = false returning id', [id, org]);
       if (!gone.length) await q('update shifts set d_on = false, updated_at = now() where id::text = $1 and org_id = $2', [id, org]);
@@ -913,6 +1390,7 @@ export const POST = guard(async (req) => {
 
     case 'copy-week': {
       const start = startOf(b.start), end = addDays(start, 6);
+      await assertOpen(c, ...weekDays(addDays(start, 7)));
       const r = await q(
         `insert into shifts(org_id, user_id, day, d_start, d_end, d_label)
          select s.org_id, s.user_id, s.day + 7, s.d_start, s.d_end, s.d_label
@@ -950,13 +1428,13 @@ export const POST = guard(async (req) => {
         const l = leadFields(b);
         await q('update users set is_lead = true, lead_postes = $1 where id = $2', [l.postes, (e as any).id]);
       }
-      if (c.owner && 'hourlyCost' in b) await q('update users set hourly_cost = $1 where id = $2', [costOf(b.hourlyCost), (e as any).id]);
-      await q('update users set minor = $1, hire_date = $2 where id = $3', [b.minor === true, isDate(b.hireDate) ? b.hireDate : null, (e as any).id]);
+      if ((c.owner || c.access === 'rh') && 'hourlyCost' in b) await q('update users set hourly_cost = $1 where id = $2', [costOf(b.hourlyCost), (e as any).id]);
+      await q('update users set minor = $1, hire_date = $2, skills = $3 where id = $4', [b.minor === true, isDate(b.hireDate) ? b.hireDate : null, skillsFrom(b.skills, f.poste), (e as any).id]);
       return ok({ id: (e as any).id });
     }
 
     case 'team-link': {
-      ownerOnly(c);
+      if (!c.owner && c.access !== 'rh') throw new UserError("Seule la direction ou la RH gère le lien d'équipe.");
       if (b.op === 'off') await q('update orgs set team_token = null where id = $1', [org]);
       else if (b.op === 'renew' || b.op === 'create') await q('update orgs set team_token = $1 where id = $2', [newToken(), org]);
       else throw new UserError('Action inconnue.');
@@ -980,7 +1458,8 @@ export const POST = guard(async (req) => {
         const l = leadFields(b);
         await q('update users set is_lead = $1, lead_postes = $2 where id = $3', [l.lead, l.postes, e.id]);
       }
-      if (c.owner && 'hourlyCost' in b) await q('update users set hourly_cost = $1 where id = $2', [costOf(b.hourlyCost), e.id]);
+      if ((c.owner || c.access === 'rh') && 'hourlyCost' in b) await q('update users set hourly_cost = $1 where id = $2', [costOf(b.hourlyCost), e.id]);
+      if ('skills' in b) await q('update users set skills = $1 where id = $2', [skillsFrom(b.skills, f.poste), e.id]);
       if ('minor' in b) await q('update users set minor = $1 where id = $2', [b.minor === true, e.id]);
       if ('hireDate' in b) await q('update users set hire_date = $1 where id = $2', [isDate(b.hireDate) ? b.hireDate : null, e.id]);
       await q(
@@ -1001,7 +1480,7 @@ export const POST = guard(async (req) => {
       const e = await employeeOf(c, b.id);
       notOtherLead(c, e);
       if (e.id === c.u.id) throw new UserError('Vous ne pouvez pas vous retirer vous-même : demandez au responsable.');
-      await q('update users set active = false, invite_token = null, badge_pin = null, identifier = null, is_lead = false where id = $1', [e.id]);
+      await q('update users set active = false, invite_token = null, badge_pin = null, identifier = null, is_lead = false, left_at = $2 where id = $1', [e.id, today()]);
       await q('delete from shifts where user_id = $1 and day >= $2', [e.id, today()]);
       await q('delete from push_subs where user_id = $1', [e.id]);
       return ok();
@@ -1046,7 +1525,7 @@ export const POST = guard(async (req) => {
     }
 
     case 'revenue': {
-      ownerOnly(c);
+      if (!can.costs(c.access)) throw new UserError('Réservé à la direction et à la comptabilité.');
       if (!isDate(b.day)) throw new UserError('Jour invalide.');
       const val = (v: unknown) => {
         if (v === '' || v == null) return null;
@@ -1193,6 +1672,7 @@ export const POST = guard(async (req) => {
       const e = await employeeOf(c, b.userId);
       notOtherLead(c, e);
       if (!isDate(b.day)) throw new UserError('Jour invalide.');
+      await assertOpen(c, b.day);
       const code = str(b.code, 12).toUpperCase();
       if (!code) {
         const was = await one<{ code: string }>('delete from absences where user_id = $1 and day = $2 returning code', [e.id, b.day]);
@@ -1282,6 +1762,7 @@ export const POST = guard(async (req) => {
       // Valider les heures badgées d'une semaine (une personne ou plusieurs) ; « undo » retire la validation.
       const start = startOf(b.start);
       if (start > today()) throw new UserError('Cette semaine n’a pas commencé.');
+      await assertOpen(c, addDays(start, 6));
       const ids: string[] = [...new Set<string>((Array.isArray(b.ids) ? b.ids : []).map(String))].slice(0, 500);
       const allowed = new Set(await allowedIds(c));
       const people = ids.filter((id) => allowed.has(id) && id !== c.u.id);
@@ -1300,7 +1781,7 @@ export const POST = guard(async (req) => {
 
     case 'org-add': {
       // Ajouter un établissement au groupe : même compte de direction, équipe et planning à part.
-      ownerOnly(c);
+      if (c.access !== 'admin') throw new UserError("Seul l'administrateur du groupe ajoute un établissement.");
       const name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', city = str(b.city, 60);
       if (!name || city.length < 2) throw new UserError("Indiquez le nom et la ville de l'établissement.");
       const ids = await orgIdsOf(c);
@@ -1319,7 +1800,7 @@ export const POST = guard(async (req) => {
 
     case 'org-switch': {
       // Ouvrir un autre établissement du groupe : tout l'espace responsable passe sur lui.
-      ownerOnly(c);
+      direction(c);
       const target = String(b.orgId || '');
       if (!(await orgIdsOf(c)).includes(target)) throw new UserError('Établissement introuvable.');
       await q(`insert into org_access(user_id, org_id) values ($1, $2) on conflict do nothing`, [c.u.id, org]);
@@ -1332,6 +1813,7 @@ export const POST = guard(async (req) => {
       const start = startOf(b.start);
       const res = await autoPlan(c, start);
       if (!b.apply) return ok(res);
+      await assertOpen(c, ...new Set(res.proposals.map((x) => x.day)));
       if (!res.proposals.length) return ok({ ...res, added: 0 });
       await tx(async (k) => {
         for (const x of res.proposals) await k.query('insert into shifts(org_id, user_id, day, d_start, d_end, d_label) values ($1, $2, $3, $4, $5, $6)', [org, x.userId, x.day, x.start, x.end, x.label]);
@@ -1355,12 +1837,12 @@ export const POST = guard(async (req) => {
       if ((open?.n ?? 0) >= 30) throw new UserError('30 missions ouvertes au plus.');
       const m = await one<{ id: string }>(`insert into missions(org_id, day, t_start, t_end, poste, places, note, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
         [org, b.day, b.start, b.end, poste, places, str(b.note, 200), c.u.id]);
-      const who = (await q<{ id: string; poste: string }>(
-        `select u.id, u.poste from users u where u.org_id = $1 and u.role = 'employee' and u.active and u.id <> $2
+      const who = (await q<{ id: string; poste: string; skills: string[] }>(
+        `select u.id, u.poste, u.skills from users u where u.org_id = $1 and u.role = 'employee' and u.active and u.id <> $2
             and not exists (select 1 from shifts s where s.user_id = u.id and s.day = $3 and (s.d_on or s.p_on))
             and not exists (select 1 from absences x where x.user_id = u.id and x.day = $3)
             and (u.contract <> 'interim' or (u.mission_start <= $3 and u.mission_end >= $3))`, [org, c.u.id, b.day]))
-        .filter((u) => everyone || samePoste(u.poste || '', poste));
+        .filter((u) => everyone || canDo(u, poste));
       await sendPush(who.map((u) => u.id), { title: 'Mission à pourvoir', body: `${cap(rangeText(b.day, b.day))}, ${b.start}–${b.end}${everyone ? '' : ` · ${poste}`}. Dites si vous êtes disponible.`, url: '/espace#planning' }, originOf(req)).catch(() => 0);
       await audit(c, { type: 'mission-created', day: b.day, summary: `Mission publiée · ${everyone ? 'toute l’équipe' : poste}`, after: `${shortDay(b.day)} ${b.start}–${b.end}, ${places} place${places > 1 ? 's' : ''}` });
       return ok({ id: m!.id, sent: who.length });
@@ -1372,6 +1854,15 @@ export const POST = guard(async (req) => {
       if (!m || m.status === 'cancelled') throw new UserError('Mission introuvable.');
       const ids: string[] = [...new Set<string>((Array.isArray(b.userIds) ? b.userIds : []).map(String))];
       if (!ids.length) throw new UserError('Choisissez au moins une personne.');
+      await assertOpen(c, m.day);
+      if (m.replaces_shift) {
+        // Un remplacement d'urgence : une seule personne, qui prend l'horaire de la personne absente.
+        if (ids.length !== 1) throw new UserError('Choisissez une seule personne pour ce remplacement.');
+        const sh = await shiftForReplace(c, m.replaces_shift);
+        const e = await employeeOf(c, ids[0]);
+        const r = await doReplace(c, sh, e, originOf(req));
+        return ok({ chosen: 1, filled: true, replaced: true, when: r.when });
+      }
       const chosen = (await q<{ user_id: string }>(`select user_id from mission_applicants where mission_id = $1 and status = 'chosen'`, [m.id])).length;
       if (chosen + ids.length > m.places) throw new UserError(`${m.places} place${m.places > 1 ? 's' : ''} pour cette mission.`);
       const people = [];
@@ -1414,6 +1905,7 @@ export const POST = guard(async (req) => {
       if (from.id === c.u.id || to.id === c.u.id) throw new UserError('Un échange qui vous concerne est validé par la direction.');
       notOtherLead(c, from); notOtherLead(c, to);
       const approve = b.approve === true;
+      if (approve) await assertOpen(c, w.day);
       const when = `${rangeText(w.day, w.day)}, ${w.t_start}–${w.t_end}`;
       await tx(async (k) => {
         if (approve) {
@@ -1446,6 +1938,7 @@ export const POST = guard(async (req) => {
       const approve = b.approve === true;
       const answer = str(b.answer, 300);
       const days = daysBetween(r.day_from, r.day_to);
+      if (approve) await assertOpen(c, ...days);
       const label = absLabel(r.code);
       const title = approve ? `${label} : demande acceptée` : `${label} : demande refusée`;
       const body = `${cap(rangeText(r.day_from, r.day_to))}.${answer ? `\n${answer}` : ''}`;
@@ -1469,6 +1962,138 @@ export const POST = guard(async (req) => {
       return ok({ approved: approve, days: days.length, removed });
     }
 
+    case 'replace-ask': {
+      // Remplacement d'urgence : prévenir les personnes choisies ; celles qui peuvent venir répondent dans leur appli.
+      if (!can.plan(c.access)) throw new UserError('Réservé à la direction et aux managers.');
+      const sh = await shiftForReplace(c, b.shiftId);
+      if (sh.day < today()) throw new UserError('Cet horaire est passé.');
+      await assertOpen(c, sh.day);
+      const view = await replaceView(c, sh);
+      const pool = [...view.eligible, ...view.others];
+      const ids: string[] = [...new Set<string>((Array.isArray(b.userIds) ? b.userIds : []).map(String))].filter((id) => pool.some((x: any) => x.id === id && x.ok));
+      if (!ids.length) throw new UserError('Cochez au moins une personne libre ce jour-là.');
+      let m = view.mission ? await one<any>('select id, invited from missions where id = $1', [view.mission.id]) : null;
+      if (m) await q('update missions set invited = (select array(select distinct unnest(coalesce(invited, $2::uuid[]) || $2::uuid[]))) where id = $1', [m.id, ids]);
+      else m = await one<any>(`insert into missions(org_id, day, t_start, t_end, poste, places, note, created_by, urgent, replaces_shift, replaces_user, invited)
+                               values ($1, $2, $3, $4, $5, 1, $6, $7, true, $8, $9, $10) returning id`,
+        [org, sh.day, sh.start, sh.end, sh.poste || '*', str(b.note, 200), c.u.id, sh.id, sh.user_id, ids]);
+      const when = `${cap(rangeText(sh.day, sh.day))}, ${sh.start}–${sh.end}`;
+      await q(`insert into notifications(org_id, user_id, week_start, title, body) select $1, x, null, $2, $3 from unnest($4::uuid[]) as x`,
+        [org, 'Remplacement urgent', `${when}${sh.poste ? ` · ${sh.poste}` : ''}. Pouvez-vous venir ? Répondez dans Planning.`, ids]);
+      await sendPush(ids, { title: 'Remplacement urgent', body: `${when}${sh.poste ? ` · ${sh.poste}` : ''}. Pouvez-vous venir ?`, url: '/espace#planning' }, originOf(req)).catch(() => 0);
+      await audit(c, { type: 'replace-asked', target: sh.user_id, day: sh.day, summary: `Remplacement demandé · ${sh.name}`, after: `${ids.length} personne${ids.length > 1 ? 's' : ''} prévenue${ids.length > 1 ? 's' : ''}, ${sh.start}–${sh.end}` });
+      return ok({ id: m!.id, sent: ids.length });
+    }
+
+    case 'replace-assign': {
+      // Mettre directement quelqu'un à la place (après un appel, ou parmi ceux qui ont dit oui).
+      if (!can.plan(c.access)) throw new UserError('Réservé à la direction et aux managers.');
+      const sh = await shiftForReplace(c, b.shiftId);
+      const e = await employeeOf(c, b.userId);
+      if (e.id === sh.user_id) throw new UserError('Choisissez une autre personne.');
+      const r = await doReplace(c, sh, e, originOf(req));
+      return ok({ ...r, name: e.name });
+    }
+
+    case 'month-close': {
+      // Clôturer un mois terminé : après vérification, il est verrouillé (horaires, absences, validations).
+      direction(c);
+      if (!can.close(c.access)) throw new UserError('Réservé à la direction et à la comptabilité.');
+      if (!isMonth(b.month)) throw new UserError('Mois invalide.');
+      if (b.month >= today().slice(0, 7)) throw new UserError('On clôture un mois terminé.');
+      const v = await closureView(c, b.month);
+      if (v.closed) throw new UserError('Ce mois est déjà clôturé.');
+      if (v.issues && b.force !== true) return ok({ closed: false, issues: v.issues });
+      await q(`insert into month_closures(org_id, month, status, closed_by, closed_at) values ($1, $2, 'closed', $3, now())
+               on conflict (org_id, month) do update set status = 'closed', closed_by = excluded.closed_by, closed_at = now()`, [org, b.month, c.u.id]);
+      await audit(c, { type: 'month-closed', day: `${b.month}-01`, summary: `Mois clôturé · ${v.label}`,
+        after: v.issues ? `Clôturé avec ${v.issues} point${v.issues > 1 ? 's' : ''} encore à vérifier : ${v.checks.filter((x) => x.count).map((x) => `${x.label.toLowerCase()} (${x.count})`).join(', ')}` : 'Tout était vérifié.' });
+      return ok({ closed: true });
+    }
+
+    case 'month-reopen': {
+      // Rouvrir exceptionnellement un mois clôturé : la direction seulement, avec un motif gardé dans l'historique.
+      direction(c);
+      if (!can.reopen(c.access)) throw new UserError('Seule la direction rouvre un mois clôturé.');
+      if (!isMonth(b.month)) throw new UserError('Mois invalide.');
+      const reason = str(b.reason, 300);
+      if (reason.length < 5) throw new UserError('Indiquez pourquoi vous rouvrez ce mois (il reste dans l’historique).');
+      const r = await one(`update month_closures set status = 'open', reopened_by = $3, reopened_at = now(), reason = $4 where org_id = $1 and month = $2 and status = 'closed' returning month`,
+        [org, b.month, c.u.id, reason]);
+      if (!r) throw new UserError('Ce mois n’est pas clôturé.');
+      await audit(c, { type: 'month-reopened', day: `${b.month}-01`, summary: `Mois rouvert · ${monthLabel(b.month)}`, after: `Motif : ${reason}` });
+      return ok({ reopened: true });
+    }
+
+    case 'access-invite': {
+      // Donner un accès à la direction, à la RH ou à la comptabilité : un lien personnel pour créer son mot de passe.
+      if (!c.owner) throw new UserError('Réservé à la direction.');
+      const access = asAccess(b.access);
+      if (!ACCESSES.includes(b.access)) throw new UserError("Choisissez le type d'accès.");
+      if (access === 'admin' && c.access !== 'admin') throw new UserError('Seul un administrateur du groupe nomme un autre administrateur.');
+      const name = str(b.name, 80);
+      if (!name) throw new UserError('Indiquez le nom de la personne.');
+      const mine = await orgIdsOf(c);
+      const wanted: string[] = c.access === 'admin' && Array.isArray(b.orgIds) ? [...new Set<string>(b.orgIds.map(String))].filter((id) => mine.includes(id)) : [];
+      const orgs = [...new Set([org, ...wanted])];
+      const n = await one<{ n: number }>(`select count(*)::int as n from users where active and role = 'manager' and org_id = $1`, [org]);
+      if ((n?.n ?? 0) >= 30) throw new UserError('30 accès de direction au plus par établissement.');
+      const token = newToken();
+      const u = await one<{ id: string }>(`insert into users(org_id, role, name, access, invite_token) values ($1, 'manager', $2, $3, $4) returning id`, [org, name, access, token]);
+      if (orgs.length > 1) await q(`insert into org_access(user_id, org_id) select $1, x from unnest($2::uuid[]) as x on conflict do nothing`, [u!.id, orgs]);
+      await audit(c, { type: 'access-added', summary: `Accès donné · ${name}`, after: `${ACCESS_LABEL[access]}${orgs.length > 1 ? `, ${orgs.length} établissements` : ''}` });
+      return ok({ id: u!.id, token });
+    }
+
+    case 'access-update': {
+      const t = await directionTarget(c, b.id);
+      if (!ACCESSES.includes(b.access)) throw new UserError("Choisissez le type d'accès.");
+      const access = asAccess(b.access);
+      if (access === 'admin' && c.access !== 'admin') throw new UserError('Seul un administrateur du groupe nomme un autre administrateur.');
+      await q('update users set access = $1 where id = $2', [access, t.id]);
+      await audit(c, { type: 'access-changed', summary: `Accès modifié · ${t.name}`, before: ACCESS_LABEL[asAccess(t.access)], after: ACCESS_LABEL[access] });
+      return ok();
+    }
+
+    case 'access-link': {
+      // Nouveau lien personnel (mot de passe oublié, ou lien perdu) : l'ancien mot de passe ne marche plus.
+      const t = await directionTarget(c, b.id);
+      const token = newToken();
+      await q('update users set invite_token = $1, password_hash = null, totp_on = false, totp_secret = null where id = $2', [token, t.id]);
+      await q('delete from push_subs where user_id = $1', [t.id]);
+      await audit(c, { type: 'access-reset', summary: `Nouveau lien d'accès · ${t.name}` });
+      return ok({ token });
+    }
+
+    case 'access-2fa-off': {
+      // Téléphone perdu : la direction désactive la double authentification d'un autre compte.
+      const t = await directionTarget(c, b.id);
+      await q('update users set totp_on = false, totp_secret = null where id = $1', [t.id]);
+      await audit(c, { type: 'access-2fa-off', summary: `Double authentification désactivée · ${t.name}` });
+      return ok();
+    }
+
+    case 'access-remove': {
+      const t = await directionTarget(c, b.id);
+      const theirs = [...new Set([t.org_id, ...(await q<{ org_id: string }>('select org_id from org_access where user_id = $1', [t.id])).map((r) => r.org_id)])];
+      const mine = await orgIdsOf(c);
+      if (theirs.some((id) => !mine.includes(id))) {
+        // Elle a aussi accès à d'autres établissements : on retire seulement celui-ci.
+        if (t.org_id === org) throw new UserError('Cette personne travaille en ce moment dans cet établissement et a accès à d’autres : demandez à son administrateur.');
+        await q('delete from org_access where user_id = $1 and org_id = $2', [t.id, org]);
+      } else {
+        if (asAccess(t.access) === 'admin') {
+          const admins = await one<{ n: number }>(`select count(*)::int as n from users where active and role = 'manager' and (access is null or access = 'admin') and id <> $1
+                                                      and (org_id = any($2::uuid[]) or id in (select user_id from org_access where org_id = any($2::uuid[])))`, [t.id, theirs]);
+          if (!admins?.n) throw new UserError('Il faut garder au moins un administrateur du groupe.');
+        }
+        await q('update users set active = false, invite_token = null, identifier = null, password_hash = null where id = $1', [t.id]);
+        await q('delete from push_subs where user_id = $1', [t.id]);
+      }
+      await audit(c, { type: 'access-removed', summary: `Accès retiré · ${t.name}`, before: ACCESS_LABEL[asAccess(t.access)] });
+      return ok();
+    }
+
     case 'import-planning': {
       // Un planning venu d'Excel ou d'un CSV : les personnes manquantes sont créées, leurs jours du fichier sont remplacés.
       if (!c.all) throw new UserError('Seule la direction importe un planning.');
@@ -1478,6 +2103,7 @@ export const POST = guard(async (req) => {
       if (people.length > 400) throw new UserError('400 personnes au plus par import.');
       const span = (Date.parse(dates[dates.length - 1]) - Date.parse(dates[0])) / 864e5;
       if (span < 0 || span > 92) throw new UserError('Trois mois au plus par import.');
+      await assertOpen(c, ...dates);
       const inRange = new Set(dates);
       const o = await one<{ presets: Preset[]; housekeeping_poste: string | null }>('select presets, housekeeping_poste from orgs where id = $1', [org]);
       const defPoste = str(b.poste, 40);

@@ -10,16 +10,79 @@ export function Settings() {
   const [origin, setOrigin] = useState('');
   const a = useAction();
   const [people, setPeople] = useState(0);
-  const load = useCallback(async () => { const r = await api('/api/manager?view=settings'); setOrg(r.org); setPeople(r.people); }, []);
+  const [me, setMe] = useState<any>({});
+  const load = useCallback(async () => { const r = await api('/api/manager?view=settings'); setOrg(r.org); setPeople(r.people); setMe(r.me || {}); }, []);
   useEffect(() => { setOrigin(window.location.origin); load().catch((e) => a.setErr(e.message)); }, [load]);
   if (!org) return <p className="mute">{a.err || 'Chargement…'}</p>;
   return (
     <div className="stack" style={{ gap: 18 }}>
       <SettingsForm key={org.kiosk_token + org.name} org={org} origin={origin} reload={load} />
-      <Establishments />
+      <Establishments admin={me.admin !== false} />
+      <Security me={me} reload={load} />
       <LegalForm org={org} />
       <Subscription org={org} people={people} />
       <div><button className="btn" onClick={logout}>Se déconnecter</button></div>
+    </div>
+  );
+}
+
+/** Sécurité : double authentification, export de toutes les données, journal des consultations des dossiers. */
+function Security({ me, reload }: { me: any; reload: () => Promise<void> }) {
+  const [setup, setSetup] = useState<any>(null);
+  const [off, setOff] = useState(false);
+  const [code, setCode] = useState('');
+  const [log, setLog] = useState<any>(null);
+  const [msg, setMsg] = useState('');
+  const a = useAction();
+  const from = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), to = new Date().toISOString().slice(0, 10);
+  useEffect(() => { api(`/api/manager?view=report&kind=access&from=${from}&to=${to}`).then(setLog).catch(() => setLog({ rows: [] })); }, []);
+  return (
+    <div className="card stack" style={{ gap: 14 }}>
+      <h3>Sécurité</h3>
+      <div className="stack" style={{ gap: 8 }}>
+        <b>Double authentification {me.totp ? <span className="pill gold" style={{ marginLeft: 6 }}>Active</span> : null}</b>
+        <div className="soft small">En plus du mot de passe, un code à 6 chiffres donné par une application sur votre téléphone (Google Authenticator, Microsoft Authenticator, 1Password…). Même si quelqu’un trouve votre mot de passe, il ne peut pas entrer.</div>
+        {msg && <div className="note small" role="status">{msg}</div>}
+        {!me.totp && !setup && <div><button type="button" className="btn gold small" disabled={a.busy} onClick={() => a.run(async () => { setSetup(await api('/api/auth', { action: 'totp-start' })); setMsg(''); })}>Activer la double authentification</button></div>}
+        {setup && (
+          <div className="card line stack" style={{ gap: 10 }}>
+            <div className="small">1. Dans l’application, ajoutez un compte et scannez ce code :</div>
+            <div style={{ width: 200, height: 200, background: '#fff', borderRadius: 12, padding: 6 }} dangerouslySetInnerHTML={{ __html: setup.svg }} />
+            <div className="small soft">Sur ce téléphone, ou si le scan ne marche pas : <a href={setup.url}>ouvrir dans l’application</a>, ou tapez la clé <b style={{ letterSpacing: 1 }}>{setup.secret}</b>.</div>
+            <label className="field small">2. Tapez le code à 6 chiffres affiché
+              <input className="input" inputMode="numeric" autoComplete="one-time-code" maxLength={7} value={code} onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, ''))} style={{ maxWidth: 180, letterSpacing: 4, fontSize: 20 }} />
+            </label>
+            <div className="row" style={{ gap: 8 }}>
+              <button type="button" className="btn gold small" disabled={a.busy || code.replace(/\D/g, '').length !== 6} onClick={() => a.run(async () => { await api('/api/auth', { action: 'totp-enable', code }); setSetup(null); setCode(''); setMsg('Double authentification activée : le code sera demandé à chaque connexion.'); await reload(); })}>Activer</button>
+              <button type="button" className="btn small" onClick={() => { setSetup(null); setCode(''); }}>Annuler</button>
+            </div>
+          </div>
+        )}
+        {me.totp && !off && <div><button type="button" className="btn small" onClick={() => setOff(true)}>Désactiver</button></div>}
+        {me.totp && off && (
+          <div className="row" style={{ gap: 8 }}>
+            <input className="input" inputMode="numeric" placeholder="Code à 6 chiffres" maxLength={7} value={code} onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, ''))} style={{ maxWidth: 180 }} />
+            <button type="button" className="btn small danger" disabled={a.busy || code.replace(/\D/g, '').length !== 6} onClick={() => a.run(async () => { await api('/api/auth', { action: 'totp-disable', code }); setOff(false); setCode(''); setMsg('Double authentification désactivée.'); await reload(); })}>Désactiver</button>
+            <button type="button" className="btn small" onClick={() => { setOff(false); setCode(''); }}>Annuler</button>
+          </div>
+        )}
+      </div>
+      <div className="stack" style={{ gap: 8, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+        <b>Toutes vos données</b>
+        <div className="soft small">Un fichier .zip avec l’équipe, le planning, les pointages, les absences, les contrats, les documents, les messages et l’historique, en fichiers lisibles dans Excel. Pour garder une copie, ou si vous quittez Relève.</div>
+        <div><a className="btn small" href="/api/manager/archive" download>Télécharger toutes nos données</a></div>
+      </div>
+      <div className="stack" style={{ gap: 8, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+        <b>Consultations des dossiers salariés (30 derniers jours)</b>
+        <div className="soft small">Chaque ouverture d’un dossier, d’un document ou d’un contrat est notée, avec qui et quand. Rapport complet et export : Heures → Rapports.</div>
+        {!log ? <div className="mute small">Chargement…</div> : !log.rows?.length ? <div className="mute small">Aucune consultation ces 30 derniers jours.</div> : (
+          <div className="stack small" style={{ gap: 3 }}>
+            {log.rows.slice(0, 12).map((r: any, i: number) => <div key={i} className="soft">{r[0]} · <b>{r[1]}</b> · {r[3].toLowerCase()} de {r[2] || '—'}{r[4] ? ` (${r[4]})` : ''}</div>)}
+            {log.rows.length > 12 && <div className="mute">… et {log.rows.length - 12} autres</div>}
+          </div>
+        )}
+      </div>
+      <div className="err" role="alert">{a.err}</div>
     </div>
   );
 }
@@ -217,7 +280,7 @@ function SettingsForm({ org, origin, reload }: any) {
 }
 
 /** Plusieurs établissements sous un même compte : la vue d'ensemble du groupe, en ouvrir un, en ajouter un. */
-export function Establishments() {
+export function Establishments({ admin = true }: { admin?: boolean }) {
   const [d, setD] = useState<any>(null);
   const [adding, setAdding] = useState(false);
   const [f, setF] = useState({ name: '', kind: 'Hôtel', city: '' });
@@ -231,9 +294,10 @@ export function Establishments() {
     <div className="card stack" style={{ gap: 12 }}>
       <div className="row between">
         <h3>{d.orgs.length > 1 ? `Mes établissements (${d.orgs.length})` : 'Mes établissements'}</h3>
-        {!adding && <button type="button" className="btn small" onClick={() => setAdding(true)}>Ajouter un établissement</button>}
+        {!adding && admin && <button type="button" className="btn small" onClick={() => setAdding(true)}>Ajouter un établissement</button>}
       </div>
-      {d.orgs.length === 1 && !adding && <div className="soft small">Vous gérez plusieurs hôtels ou restaurants ? Ajoutez-les ici : un seul compte, une équipe et un planning par établissement, et une vue d’ensemble du groupe.</div>}
+      {d.orgs.length === 1 && !adding && !admin && <div className="soft small">Vous avez accès à cet établissement. L’administrateur du groupe ajoute les autres.</div>}
+      {d.orgs.length === 1 && !adding && admin && <div className="soft small">Vous gérez plusieurs hôtels ou restaurants ? Ajoutez-les ici : un seul compte, une équipe et un planning par établissement, et une vue d’ensemble du groupe.</div>}
       {d.orgs.length > 1 && <div className="soft small">Semaine {d.label}. Chaque établissement a son équipe et son planning ; vous passez de l’un à l’autre ici ou en haut de la page.</div>}
       {d.orgs.length > 1 && d.orgs.map((o: any) => (
         <div key={o.id} className="card line row between" style={{ gap: 10, padding: 12, borderColor: o.id === d.current ? 'var(--gold2)' : undefined }}>

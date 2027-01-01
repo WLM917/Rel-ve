@@ -2,13 +2,14 @@ import Link from 'next/link';
 import { one } from '@/lib/db';
 import { AuthShell } from '@/components/Shell';
 import { InviteForm } from '@/components/forms';
+import { ACCESS_LABEL, asAccess } from '@/lib/access';
 
 export const dynamic = 'force-dynamic';
 
 export default async function Page({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const u = await one<{ name: string; org: string }>(
-    `select u.name, o.name as org from users u join orgs o on o.id = u.org_id where u.invite_token = $1 and u.active`, [String(token).slice(0, 64)]);
+  const u = await one<{ name: string; org: string; role: string; access: string | null }>(
+    `select u.name, u.role, u.access, o.name as org from users u join orgs o on o.id = u.org_id where u.invite_token = $1 and u.active`, [String(token).slice(0, 64)]);
   if (!u) {
     return (
       <AuthShell title="Lien expiré" sub="Ce lien a déjà servi ou a été remplacé.">
@@ -18,8 +19,10 @@ export default async function Page({ params }: { params: Promise<{ token: string
     );
   }
   return (
-    <AuthShell title={`Bienvenue ${u.name.split(' ')[0]}`} sub={`${u.org} vous invite à voir votre planning.`}>
-      <InviteForm token={token} />
+    <AuthShell title={`Bienvenue ${u.name.split(' ')[0]}`} sub={u.role === 'manager'
+      ? `${u.org} vous donne un accès « ${ACCESS_LABEL[asAccess(u.access)]} » à l’espace de direction.`
+      : `${u.org} vous invite à voir votre planning.`}>
+      <InviteForm token={token} manager={u.role === 'manager'} />
     </AuthShell>
   );
 }

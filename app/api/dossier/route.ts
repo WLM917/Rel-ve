@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
-import { currentUser, type User } from '@/lib/auth';
+import { accessOf, currentUser, type User } from '@/lib/auth';
+import { can } from '@/lib/access';
 import { buildContract, contractTitle, CONTRACT_KINDS, DOC_KINDS, EMPLOYEE_DOC_KINDS, ONBOARDING, type ContractKind } from '@/lib/contracts';
 import { one, q } from '@/lib/db';
 import { AuthError, fail, guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
@@ -12,6 +13,17 @@ export const dynamic = 'force-dynamic';
 const MAX_FILE = 3 * 1024 * 1024;
 const MIMES = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 
+// La direction et la RH ouvrent les dossiers ; la comptabilité non.
+const boss = (u: User) => u.role === 'manager' && can.dossiers(accessOf(u));
+/** Garder la trace de qui a consulté le dossier d'un salarié (jamais bloquant). */
+async function logAccess(u: User, target: string, kind: string, detail = '') {
+  if (target === u.id) return;
+  // Une seule ligne par dossier et par quart d'heure (le dossier se recharge après chaque changement).
+  await q(`insert into access_log(org_id, actor_id, target_user_id, kind, detail)
+           select $1, $2, $3, $4, $5 where not exists (select 1 from access_log where actor_id = $2 and target_user_id = $3 and kind = $4 and detail = $5 and at > now() - interval '15 minutes')`,
+    [u.org_id, u.id, target, kind, detail.slice(0, 200)]).catch(() => 0);
+}
+
 async function who() {
   const u = await currentUser();
   if (!u) throw new AuthError('Connectez-vous.');
@@ -20,7 +32,7 @@ async function who() {
 
 async function personFor(u: User, userId: unknown) {
   const id = String(userId || (u.role === 'employee' ? u.id : ''));
-  if (u.role !== 'manager' && id !== u.id) throw new AuthError('Ce dossier ne vous appartient pas.');
+  if (!boss(u) && id !== u.id) throw new AuthError(u.role === 'manager' ? 'Les dossiers des salariés ne font pas partie de votre accès.' : 'Ce dossier ne vous appartient pas.');
   const p = await one<any>(
     `select id, name, poste, contract, weekly_hours, hire_date, dpae_at, dpae_ref, onboarding, mission_start, mission_end
        from users where id::text = $1 and org_id = $2 and role = 'employee' and active`, [id, u.org_id]);
@@ -66,10 +78,13 @@ async function dossier(u: User, p: any) {
   });
   return {
     person: { id: p.id, name: p.name, poste: p.poste, contract: p.contract, weekly_hours: Number(p.weekly_hours), hire_date: p.hire_date, dpae_at: p.dpae_at, dpae_ref: p.dpae_ref, mission_start: p.mission_start, mission_end: p.mission_end },
-    org: { name: org.name, city: org.city, convention: org.convention, legal: u.role === 'manager' ? org.legal || {} : undefined },
-    checklist: u.role === 'manager' ? checklist : undefined,
-    docs, contracts: u.role === 'manager' ? contracts : contracts.filter((c) => c.status !== 'draft'), docKinds: DOC_KINDS, employeeKinds: EMPLOYEE_DOC_KINDS, contractKinds: CONTRACT_KINDS,
+    org: { name: org.name, city: org.city, convention: org.convention, legal: boss(u) ? org.legal || {} : undefined },
+    checklist: boss(u) ? checklist : undefined,
+    docs, contracts: boss(u) ? contracts : contracts.filter((c) => c.status !== 'draft'), docKinds: DOC_KINDS, employeeKinds: EMPLOYEE_DOC_KINDS, contractKinds: CONTRACT_KINDS,
     me: { role: u.role, id: u.id },
+    // Les dernières consultations de ce dossier (par la direction, la RH), pour la direction.
+    views: boss(u) ? (await q<any>(`select l.at, l.kind, l.detail, a.name as by from access_log l left join users a on a.id = l.actor_id
+                                     where l.target_user_id = $1 order by l.at desc limit 8`, [p.id])) : undefined,
   };
 }
 
@@ -78,7 +93,8 @@ export const GET = guard(async (req) => {
   const sp = new URL(req.url).searchParams;
   if (sp.get('view') === 'file') {
     const d = await one<any>('select d.*, u.org_id as uorg from documents d join users u on u.id = d.user_id where d.id::text = $1', [sp.get('id') || '']);
-    if (!d || d.uorg !== u.org_id || (u.role !== 'manager' && d.user_id !== u.id)) return fail('Document introuvable.', 404);
+    if (!d || d.uorg !== u.org_id || (!boss(u) && d.user_id !== u.id)) return fail('Document introuvable.', 404);
+    await logAccess(u, d.user_id, 'document', d.name);
     return new Response(d.data, {
       headers: {
         'content-type': d.mime, 'content-length': String(d.size), 'cache-control': 'private, no-store',
@@ -88,13 +104,14 @@ export const GET = guard(async (req) => {
     });
   }
   const p = await personFor(u, sp.get('userId'));
+  await logAccess(u, p.id, 'dossier');
   return ok(await dossier(u, p));
 });
 
 export const POST = guard(async (req) => {
   const u = await who();
   const b = await readBody(req);
-  const owner = u.role === 'manager';
+  const owner = boss(u);
   const needOwner = () => { if (!owner) throw new AuthError('Réservé à la direction.'); };
 
   switch (b.action) {

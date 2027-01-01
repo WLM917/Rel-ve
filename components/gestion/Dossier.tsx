@@ -38,6 +38,13 @@ export function Dossier({ userId, onClose, onChange }: { userId: string; onClose
             <Dpae d={d} reload={load} />
             <Contracts d={d} reload={load} />
             <Documents d={d} reload={load} />
+            {d.views?.length > 0 && (
+              <div className="card stack small" style={{ gap: 4 }}>
+                <b>Dernières consultations de ce dossier</b>
+                {d.views.map((v: any, i: number) => <div key={i} className="soft">{new Date(v.at).toLocaleString('fr-FR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })} · {v.by || '—'} · {v.kind === 'document' ? `document « ${v.detail} »` : v.kind === 'contrat' ? `contrat « ${v.detail} »` : 'dossier ouvert'}</div>)}
+                <div className="mute">Chaque ouverture est notée : le salarié peut demander qui a consulté son dossier.</div>
+              </div>
+            )}
           </>
         )}
       </div>

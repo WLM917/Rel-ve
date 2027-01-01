@@ -1,8 +1,8 @@
 // Les trois rôles de Relève, expliqués de la même façon partout dans l'appli.
 export const ROLES = [
   {
-    key: 'direction', title: 'Direction', who: 'Patron, directeur, gérant',
-    does: "Inscrit l'établissement, voit toute l'équipe, gère les réglages et l'abonnement, et nomme les managers.",
+    key: 'direction', title: 'Direction', who: 'Patron, directeur, gérant, et les accès RH ou comptabilité qu’il donne',
+    does: "Inscrit l'établissement, voit toute l'équipe, gère les réglages et l'abonnement, nomme les managers et donne des accès limités (RH, comptabilité).",
   },
   {
     key: 'manager', title: 'Managers', who: 'Chef de cuisine, chef de salle, gouvernante, chef de réception…',

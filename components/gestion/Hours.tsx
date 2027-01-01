@@ -4,8 +4,10 @@ import { splitText } from '@/lib/rules';
 import { AlertLine } from './Planning';
 import { balance, counterBadge, dayMonth, fmtMin, shortDay, today, TONE } from '@/lib/util';
 import { api, useAction, WeekNav } from '../ui';
+import { can, type Access } from '@/lib/access';
+import { MonthClose, Reports } from './Reports';
 
-export function Hours({ start, setStart, owner }: { start: string; setStart: (s: string) => void; owner?: boolean }) {
+export function Hours({ start, setStart, access = null, direction = false }: { start: string; setStart: (s: string) => void; owner?: boolean; access?: Access | null; direction?: boolean }) {
   const [d, setD] = useState<any>(null);
   const a = useAction();
   const load = useCallback(async () => setD(await api(`/api/manager?view=hours&start=${start}`)), [start]);
@@ -68,7 +70,9 @@ export function Hours({ start, setStart, owner }: { start: string; setStart: (s:
           </tbody>
         </table>
       </div>
-      {owner && <PayExport convention={d.convention} />}
+      {direction && <MonthClose />}
+      {can.pay(access) && <PayExport convention={d.convention} />}
+      <Reports />
       <div className="small soft">
         <b style={{ color: 'var(--plus)' }}>En vert</b> : heures faites en plus du contrat. <b style={{ color: 'var(--minus)' }}>En rouge</b> : heures en moins.
         {d.state === 'current' ? ' Semaine en cours : « encore 21 h » = ce qu’il reste à faire.' : ''}

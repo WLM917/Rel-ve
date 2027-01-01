@@ -1,5 +1,53 @@
+// Relève : notifications, et planning consultable sans connexion (le dernier planning ouvert reste affiché).
+const VERSION = 'v2';
+const PAGES = `releve-pages-${VERSION}`, STATIC = `releve-static-${VERSION}`, DATA = `releve-data-${VERSION}`;
+
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('activate', (e) => e.waitUntil((async () => {
+  const keep = [PAGES, STATIC, DATA];
+  for (const k of await caches.keys()) if (k.startsWith('releve-') && !keep.includes(k)) await caches.delete(k);
+  await self.clients.claim();
+})()));
+
+// Réseau d'abord ; sans réseau, la dernière réponse gardée.
+async function networkFirst(req, cacheName) {
+  const cache = await caches.open(cacheName);
+  try {
+    const res = await fetch(req);
+    if (res.ok && !res.redirected) cache.put(req, res.clone()).catch(() => {});
+    return res;
+  } catch (err) {
+    const hit = await cache.match(req, { ignoreVary: true });
+    if (hit) return hit;
+    throw err;
+  }
+}
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  // L'appli employé et ses fichiers (noms uniques à chaque version : on les garde tels quels).
+  if (url.pathname === '/espace' && (req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html'))) { e.respondWith(networkFirst(req, PAGES)); return; }
+  if (url.pathname.startsWith('/_next/static/')) {
+    e.respondWith(caches.open(STATIC).then(async (cache) => {
+      const hit = await cache.match(req);
+      if (hit) return hit;
+      const res = await fetch(req);
+      if (res.ok) cache.put(req, res.clone()).catch(() => {});
+      return res;
+    }));
+    return;
+  }
+  // Le planning, l'accueil et les heures de l'employé.
+  if (url.pathname === '/api/employee' && ['home', 'week', 'hours'].includes(url.searchParams.get('view') || '')) { e.respondWith(networkFirst(req, DATA)); return; }
+});
+
+// À la déconnexion, la page demande d'effacer ce qui était gardé pour le mode hors connexion.
+self.addEventListener('message', (e) => {
+  if (e.data === 'clear') e.waitUntil((async () => { for (const k of await caches.keys()) if (k.startsWith('releve-')) await caches.delete(k); })());
+});
 
 self.addEventListener('push', (e) => {
   let d = {};

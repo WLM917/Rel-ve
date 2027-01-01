@@ -64,8 +64,18 @@ export function useAction() {
   return { busy, err, setErr, run };
 }
 
+/** Effacer ce que le téléphone garde pour le mode hors connexion (à la déconnexion). */
+export async function clearOffline() {
+  try {
+    navigator.serviceWorker?.controller?.postMessage('clear');
+    if ('caches' in window) for (const k of await caches.keys()) if (k.startsWith('releve-')) await caches.delete(k);
+    localStorage.removeItem('releve-sync');
+  } catch { /* rien à effacer */ }
+}
+
 export async function logout() {
   await api('/api/auth', { action: 'logout' }).catch(() => {});
+  await clearOffline();
   window.location.href = '/';
 }
 

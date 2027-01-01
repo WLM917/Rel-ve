@@ -4,9 +4,10 @@ import { dayMonth, fmtDay, today } from '@/lib/util';
 import { ROLES } from '@/lib/roles';
 import { api, CopyButton, useAction } from '../ui';
 import { Dossier } from './Dossier';
+import { ACCESS_HELP, ACCESS_LABEL, type Access } from '@/lib/access';
 
 const POSTES = ['Salle', 'Runner', 'Bar', 'Cuisine', 'Plonge', 'Réception', 'Étages', 'Restaurant', 'Vente', 'Maintenance'];
-const blank = { name: '', poste: '', contract: 'salarie', missionStart: today(), missionEnd: '', weeklyHours: 35 };
+const blank = { name: '', poste: '', contract: 'salarie', missionStart: today(), missionEnd: '', weeklyHours: 35, skills: [] as string[] };
 
 /** Ce qui attend une réponse : les demandes pour rejoindre l'équipe (onglet Équipe) et les demandes d'absence (onglet Planning). */
 export function usePending() {
@@ -113,17 +114,17 @@ export function Team() {
       </div>
       {bulk && <BulkPostes list={list} postes={postes} close={() => setBulk(false)} reload={load} />}
       {reqs.length > 0 && <Requests requests={reqs} team={list} reload={load} me={me} />}
-      {!me.owner && <div className="card line soft small">Vous êtes manager{me.all ? '' : ` de : ${me.postes.join(', ')}`}. Vous voyez et gérez {me.all ? 'toute l’équipe' : 'les personnes de ces postes'}. Les réglages de l'établissement, l'abonnement et la nomination des managers restent au responsable.</div>}
-      {me.owner && teamToken !== undefined && <TeamLink token={teamToken} origin={origin} onChange={setTeamToken} />}
+      {!me.owner && !me.access && <div className="card line soft small">Vous êtes manager{me.all ? '' : ` de : ${me.postes.join(', ')}`}. Vous voyez et gérez {me.all ? 'toute l’équipe' : 'les personnes de ces postes'}. Les réglages de l'établissement, l'abonnement et la nomination des managers restent au responsable.</div>}
+      {me.access === 'rh' && <div className="card line soft small">Accès Ressources humaines : fiches, dossiers, contrats, documents, congés et absences. Le planning se fait par la direction et les managers.</div>}
+      {(me.owner || me.access === 'rh') && teamToken !== undefined && <TeamLink token={teamToken} origin={origin} onChange={setTeamToken} />}
       <div className="soft small">Vous pouvez aussi créer la fiche vous-même avec « Ajouter une personne » et lui envoyer son lien personnel. Chacun a un code à 4 chiffres pour la badgeuse.</div>
       {adding && (
         <PersonForm ctx={ctx} initial={{ ...blank, poste: !me.all && me.postes.length === 1 ? me.postes[0] : '' }} title="Nouvelle personne" onCancel={() => setAdding(false)}
           onSave={async (f: any) => { const r = await api('/api/manager', { action: 'employee-add', ...f }); setAdding(false); setFresh(r.id); await load(); }} />
       )}
       <Section role={ROLES[0]} count={direction.length}>
-        {direction.map((d) => (
-          <div key={d.id} className="card row between"><div><h3>{d.name}</h3><div className="mute small">Accès à tout l'établissement</div></div><span className="pill gold">Direction</span></div>
-        ))}
+        {direction.map((d) => <DirectionCard key={d.id} d={d} me={me} origin={origin} reload={load} />)}
+        {me.owner && <AccessInvite me={me} origin={origin} reload={load} />}
       </Section>
       <Section role={ROLES[1]} count={leads.length}>
         {leads.length === 0 && <div className="card line mute small">{me.owner ? "Aucun manager pour l'instant. Pour en nommer un : ouvrez la fiche d'un employé avec « Modifier », puis choisissez « Manager » dans « Rôle dans l'appli »." : 'Aucun autre manager.'}</div>}
@@ -162,7 +163,7 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
   if (edit) {
     return (
       <PersonForm ctx={ctx} title={`Modifier ${p.name}`} onCancel={() => setEdit(false)}
-        initial={{ name: p.name, poste: p.poste, contract: p.contract, missionStart: p.mission_start || today(), missionEnd: p.mission_end || '', weeklyHours: Number(p.weekly_hours), lead: !!p.is_lead, leadPostes: p.lead_postes || [], hourlyCost: p.hourly_cost == null ? '' : String(p.hourly_cost).replace('.', ','), minor: !!p.minor, hireDate: p.hire_date || '' }}
+        initial={{ name: p.name, poste: p.poste, contract: p.contract, missionStart: p.mission_start || today(), missionEnd: p.mission_end || '', weeklyHours: Number(p.weekly_hours), lead: !!p.is_lead, leadPostes: p.lead_postes || [], hourlyCost: p.hourly_cost == null ? '' : String(p.hourly_cost).replace('.', ','), minor: !!p.minor, hireDate: p.hire_date || '', skills: p.skills || [] }}
         onSave={async (f: any) => { await api('/api/manager', { action: 'employee-update', id: p.id, ...f }); setEdit(false); await reload(); }} />
     );
   }
@@ -185,8 +186,9 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
         </div>
       </div>
       {p.is_lead && <div className="soft small">Gère : {leadLabel(p)}</div>}
+      {p.skills?.length > 0 && <div className="soft small">Sait aussi tenir : {p.skills.join(', ')}</div>}
       {p.contract === 'interim' && <div className="soft small">Mission du {dayMonth(p.mission_start)} au {dayMonth(p.mission_end)}</div>}
-      {ctx.me.owner && <DossierLine p={p} open={() => setDossier(true)} />}
+      {(ctx.me.dossiers ?? ctx.me.owner) && <DossierLine p={p} open={() => setDossier(true)} />}
       {dossier && <Dossier userId={p.id} onClose={() => { setDossier(false); reload(); }} />}
       <div className="row between">
         <span className="soft">Code badgeuse</span>
@@ -224,6 +226,110 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
         </div>
       )}
       <div className="err" role="alert">{a.err}</div>
+    </div>
+  );
+}
+
+/** Un accès de direction : son type (administrateur, direction, RH, comptabilité), son lien s'il n'est pas encore activé. */
+function DirectionCard({ d, me, origin, reload }: any) {
+  const [edit, setEdit] = useState(false);
+  const [confirm, setConfirm] = useState('');
+  const [link, setLink] = useState(d.invite ? `${origin}/invitation/${d.invite}` : '');
+  const a = useAction();
+  const canEdit = me.owner && !d.me && (d.access !== 'admin' || me.admin);
+  const choices: Access[] = me.admin ? ['admin', 'director', 'rh', 'accountant'] : ['director', 'rh', 'accountant'];
+  return (
+    <div className="card stack" style={{ gap: 8 }}>
+      <div className="row between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
+        <div><h3>{d.name}{d.me ? ' (vous)' : ''}</h3><div className="mute small">{d.label}{d.orgs > 1 ? ` · ${d.orgs} établissements` : ''}{d.totp ? ' · double authentification' : ''}</div></div>
+        <span className="pill gold">{d.access === 'rh' ? 'RH' : d.access === 'accountant' ? 'Compta' : 'Direction'}</span>
+      </div>
+      {!d.activated && link && (
+        <div className="stack" style={{ gap: 6 }}>
+          <div className="small warn">Pas encore connecté : envoyez-lui son lien.</div>
+          <div className="row"><CopyButton text={link} label="Copier le lien" className="btn gold small" /></div>
+        </div>
+      )}
+      {canEdit && !edit && !confirm && (
+        <div className="row">
+          <button className="btn small" onClick={() => setEdit(true)}>Changer l’accès</button>
+          <button className="btn small" onClick={() => setConfirm('link')}>Nouveau lien</button>
+          {d.totp && <button className="btn small" onClick={() => setConfirm('2fa')}>Désactiver la double authentification</button>}
+          <button className="btn small danger" onClick={() => setConfirm('remove')}>Retirer l’accès</button>
+        </div>
+      )}
+      {edit && (
+        <div className="stack" style={{ gap: 6 }}>
+          {choices.map((k) => (
+            <button key={k} type="button" className="chip" aria-pressed={d.access === k} style={{ textAlign: 'left', height: 'auto', padding: '8px 12px' }} disabled={a.busy}
+              onClick={() => a.run(async () => { await api('/api/manager', { action: 'access-update', id: d.id, access: k }); setEdit(false); await reload(); })}>
+              <b>{ACCESS_LABEL[k]}</b><div className="small" style={{ fontWeight: 400 }}>{ACCESS_HELP[k]}</div>
+            </button>
+          ))}
+          <div><button className="btn small" onClick={() => setEdit(false)}>Annuler</button></div>
+        </div>
+      )}
+      {confirm && (
+        <div className="card line stack" style={{ gap: 8 }}>
+          <div className="soft small">{confirm === 'remove' ? 'Cette personne ne pourra plus se connecter à cet établissement.'
+            : confirm === 'link' ? 'Son mot de passe actuel ne marchera plus : elle en crée un nouveau avec ce lien (et réactive sa double authentification si besoin).'
+            : 'Pour un téléphone perdu : elle se connectera avec son seul mot de passe, puis pourra la réactiver dans Réglages.'}</div>
+          <div className="row">
+            <button className="btn small danger" disabled={a.busy} onClick={() => a.run(async () => {
+              const r = await api('/api/manager', { action: confirm === 'remove' ? 'access-remove' : confirm === 'link' ? 'access-link' : 'access-2fa-off', id: d.id });
+              if (r.token) setLink(`${origin}/invitation/${r.token}`);
+              setConfirm(''); await reload();
+            })}>Confirmer</button>
+            <button className="btn small" onClick={() => setConfirm('')}>Annuler</button>
+          </div>
+        </div>
+      )}
+      <div className="err" role="alert">{a.err}</div>
+    </div>
+  );
+}
+
+/** Donner un accès à la direction, à la RH ou à la comptabilité : un lien personnel pour créer son mot de passe. */
+function AccessInvite({ me, origin, reload }: any) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [access, setAccess] = useState<Access>('rh');
+  const [orgs, setOrgs] = useState<string[]>([]);
+  const [link, setLink] = useState('');
+  const a = useAction();
+  const choices: Access[] = me.admin ? ['director', 'rh', 'accountant', 'admin'] : ['director', 'rh', 'accountant'];
+  if (link) return (
+    <div className="card line stack" style={{ gap: 8, borderColor: 'var(--gold)' }}>
+      <b>Accès créé pour {name}</b>
+      <div className="soft small">Envoyez-lui ce lien : elle choisit son identifiant et son mot de passe, puis arrive dans l’espace de direction avec l’accès « {ACCESS_LABEL[access]} ».</div>
+      <div className="row"><CopyButton text={link} label="Copier le lien" className="btn gold small" /><button className="btn small" onClick={() => { setLink(''); setName(''); setOpen(false); }}>Fermer</button></div>
+    </div>
+  );
+  if (!open) return <div className="card line stack" style={{ gap: 8, justifyContent: 'center' }}><div className="soft small">Direction d’un autre établissement, ressources humaines, comptable…</div><div><button className="btn gold small" onClick={() => setOpen(true)}>Donner un accès</button></div></div>;
+  return (
+    <div className="card stack" style={{ gap: 10 }}>
+      <h3>Donner un accès</h3>
+      <label className="field">Nom de la personne<input className="input" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} /></label>
+      <div className="stack" style={{ gap: 6 }}>
+        {choices.map((k) => (
+          <button key={k} type="button" className="chip" aria-pressed={access === k} style={{ textAlign: 'left', height: 'auto', padding: '8px 12px' }} onClick={() => setAccess(k)}>
+            <b>{ACCESS_LABEL[k]}</b><div className="small" style={{ fontWeight: 400 }}>{ACCESS_HELP[k]}</div>
+          </button>
+        ))}
+      </div>
+      {me.admin && (me.orgs || []).length > 1 && (
+        <div className="field">Établissements
+          <div className="chips">
+            {me.orgs.map((o: any) => <button key={o.id} type="button" className="chip" aria-pressed={orgs.includes(o.id)} onClick={() => setOrgs(orgs.includes(o.id) ? orgs.filter((x) => x !== o.id) : [...orgs, o.id])}>{o.name}</button>)}
+          </div>
+          <span className="mute small" style={{ fontWeight: 400 }}>L’établissement ouvert en ce moment est toujours compris. Cochez les autres (par exemple une RH pour tout le groupe).</span>
+        </div>
+      )}
+      <div className="err" role="alert">{a.err}</div>
+      <div className="row">
+        <button className="btn gold" disabled={a.busy || !name.trim()} onClick={() => a.run(async () => { const r = await api('/api/manager', { action: 'access-invite', name, access, orgIds: orgs }); setLink(`${origin}/invitation/${r.token}`); await reload(); })}>Créer l’accès</button>
+        <button className="btn" onClick={() => setOpen(false)}>Annuler</button>
+      </div>
     </div>
   );
 }
@@ -287,8 +393,11 @@ function DossierLine({ p, open }: any) {
 }
 
 function PersonForm({ ctx, initial, title, onSave, onCancel }: any) {
-  const [f, setF] = useState({ lead: false, leadPostes: [], ...initial });
+  const [f, setF] = useState({ lead: false, leadPostes: [], skills: [], ...initial });
   const owner = ctx?.me?.owner;
+  const showCost = ctx?.me?.cost ?? owner;
+  const [skill, setSkill] = useState('');
+  const addSkill = (v: string) => { const x = v.trim(); if (!x || fold(x) === fold(f.poste || '') || f.skills.some((k: string) => fold(k) === fold(x)) || f.skills.length >= 8) return; setF({ ...f, skills: [...f.skills, x] }); setSkill(''); };
   const allowed: string[] = ctx && !ctx.me.all ? ctx.me.postes : POSTES;
   const toggle = (poste: string) => setF({ ...f, leadPostes: f.leadPostes.includes(poste) ? f.leadPostes.filter((x: string) => x !== poste) : [...f.leadPostes, poste] });
   const a = useAction();
@@ -325,8 +434,22 @@ function PersonForm({ ctx, initial, title, onSave, onCancel }: any) {
           <span>Moins de 18 ans <span className="mute small">(règles plus strictes appliquées)</span></span>
         </label>
       </div>
-      {owner && (
-        <label className="field" htmlFor={id('cost')}>Coût horaire chargé (€ / heure), visible seulement par la direction
+      <div className="field">Sait aussi tenir (compétences)
+        <div className="chips">
+          {f.skills.map((k: string) => <button type="button" key={k} className="chip" aria-pressed="true" title="Retirer" onClick={() => setF({ ...f, skills: f.skills.filter((x: string) => x !== k) })}>{k} ×</button>)}
+          {(ctx?.postes || []).filter((p: string) => fold(p) !== fold(f.poste || '') && !f.skills.some((k: string) => fold(k) === fold(p))).slice(0, 10).map((p: string) => (
+            <button type="button" key={p} className="chip" onClick={() => addSkill(p)}>+ {p}</button>
+          ))}
+        </div>
+        <div className="row" style={{ gap: 8 }}>
+          <input className="input" style={{ maxWidth: 260 }} value={skill} maxLength={40} placeholder="Autre poste (ex. Gouvernante)" onChange={(e) => setSkill(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addSkill(skill); } }} />
+          <button type="button" className="btn small" disabled={!skill.trim()} onClick={() => addSkill(skill)}>Ajouter</button>
+        </div>
+        <span className="mute small" style={{ fontWeight: 400 }}>Les autres postes que la personne sait tenir. Le planning automatique, les missions, les échanges et les remplacements en tiennent compte.</span>
+      </div>
+      {showCost && (
+        <label className="field" htmlFor={id('cost')}>Coût horaire chargé (€ / heure), visible seulement par la direction, la RH et la comptabilité
           <input id={id('cost')} className="input" inputMode="decimal" value={f.hourlyCost ?? ''} onChange={set('hourlyCost')} placeholder="Ex. 18,50" style={{ maxWidth: 200 }} />
           <span className="mute small">Ce que vous coûte 1 heure de cette personne, charges patronales comprises (votre comptable peut vous le donner). Sert au Pilotage : masse salariale et ratio sur le chiffre d'affaires.</span>
         </label>

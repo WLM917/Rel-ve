@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fmtMin, longDay, shortDay } from '@/lib/util';
 import { api, Term, useAction, WeekNav } from '../ui';
+import { GroupCompare } from './Reports';
 
 const eur = (n: number | null | undefined, digits = 0) =>
   n == null ? '—' : n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: digits, minimumFractionDigits: digits });
@@ -82,6 +83,8 @@ export function Pilotage({ start, setStart, goTeam }: { start: string; setStart:
         </table>
         <div className="mute small" style={{ padding: '8px 4px' }}>Chaque soir, tapez le chiffre de la caisse dans « CA réel » pour voir le vrai ratio du jour.</div>
       </div>
+
+      <GroupCompare onAdd={() => { window.location.hash = 'reglages'; }} />
 
       <div className="card stack" style={{ gap: 10 }}>
         <h3>Encadrement en même temps</h3>

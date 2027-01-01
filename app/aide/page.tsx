@@ -1,0 +1,123 @@
+import Link from 'next/link';
+import { accessOf, currentUser } from '@/lib/auth';
+import { HelpReport, MyTickets } from '@/components/Help';
+
+export const dynamic = 'force-dynamic';
+export const metadata = { title: 'Relève · Aide', description: 'Guides pas à pas pour la direction, les managers, les salariés, la RH et la comptabilité, et un formulaire pour signaler un problème.' };
+
+type Guide = { id: string; title: string; who: string; items: [string, string][] };
+
+const GUIDES: Guide[] = [
+  {
+    id: 'direction', title: 'Direction', who: 'Directeur, gérant, administrateur du groupe',
+    items: [
+      ['Faire le planning de la semaine', 'Planning → touchez une case (une personne, un jour) → choisissez un horaire type ou « Autre horaire ». Les cases entourées en orange ne sont pas encore visibles par l’équipe : touchez « Publier » quand c’est prêt. Chacun est prévenu sur son téléphone.'],
+      ['Savoir qui a vu le planning', 'Après la publication, « 5 sur 9 ont vu le planning » s’affiche en haut du Planning. « Relancer » envoie un rappel à ceux qui ne l’ont pas ouvert.'],
+      ['Compléter automatiquement', 'Réglez d’abord Effectif (chambres, couverts ou minimums par poste). Planning → « Compléter automatiquement » : Relève propose des personnes libres, reposées, disponibles et dans leurs heures, et dit pourquoi pour chacune. Pour ce qui reste sans solution, il dit ce qui bloque. Rien n’est publié sans vous.'],
+      ['Remplacer quelqu’un au dernier moment', 'Planning → touchez l’horaire de la personne absente → « Trouver un remplaçant ». Relève liste les personnes du poste (et celles qui savent le tenir) libres ce jour-là, avec la raison pour les autres. Cochez et « Prévenir » : elles répondent dans leur appli ; ou « Mettre à sa place » directement après un appel. L’horaire est publié et les deux personnes sont prévenues.'],
+      ['Publier une mission d’extra', 'Planning → « Publier une mission d’extra » : jour, horaire, poste. Les personnes libres sont prévenues ; vous choisissez parmi celles qui se proposent.'],
+      ['Ajouter l’équipe', 'Équipe → « Ajouter une personne », ou envoyez le lien d’équipe : chacun remplit sa fiche. Vous pouvez aussi importer un planning Excel, CSV ou PDF depuis le Planning.'],
+      ['Compétences', 'Équipe → Modifier une fiche → « Sait aussi tenir » : par exemple une femme de chambre qui peut remplacer la gouvernante. Le planning automatique, les missions, les échanges et les remplacements en tiennent compte.'],
+      ['Heures et badgeuse', 'Réglages → La badgeuse : ouvrez le lien sur une tablette à l’entrée. Chacun pointe avec son code à 4 chiffres. Heures → vérifiez les retards et oublis, puis « Valider ».'],
+      ['Clôturer le mois', 'Heures → Clôture du mois : Relève vérifie les départs non badgés, les horaires sans pointage, les heures anormales, les demandes sans réponse, les heures non validées et les changements pas publiés. Une fois clôturé, le mois ne change plus. Pour corriger, « Rouvrir » avec un motif : il reste dans l’historique.'],
+      ['Rapports et export paie', 'Heures → Rapports : heures par salarié, par poste, heures sup, absences, effectifs, étages, historique. Export en Excel, CSV ou impression PDF. « Export paie du mois » prépare le fichier pour le comptable.'],
+      ['Plusieurs établissements', 'Réglages → Mes établissements → ajouter. Passez de l’un à l’autre en haut à droite. Pilotage → « Vos établissements » compare effectif, heures, masse salariale, heures sup et absences.'],
+      ['Donner un accès à la RH, à la comptabilité ou à un directeur', 'Équipe → Direction → « Donner un accès » : choisissez le type d’accès, copiez le lien et envoyez-le. La RH voit l’équipe et les dossiers sans modifier le planning ; la comptabilité voit les heures, la clôture et les coûts, pas les dossiers.'],
+      ['Sécuriser le compte', 'Réglages → Sécurité : activez la double authentification (un code à 6 chiffres en plus du mot de passe). « Télécharger toutes nos données » donne un fichier .zip avec tout ce qui est dans Relève.'],
+    ],
+  },
+  {
+    id: 'manager', title: 'Manager d’équipe', who: 'Gouvernante, chef de réception, chef de cuisine, maître d’hôtel…',
+    items: [
+      ['Ce que vous voyez', 'Les personnes des postes que la direction vous a confiés (ou toute l’équipe). Vous gardez votre propre planning : « Mon planning » en haut à droite.'],
+      ['Faire et publier le planning', 'Comme la direction : Planning → touchez une case → horaire → « Publier ».'],
+      ['Absences, échanges, remplacements', 'Les demandes de votre équipe arrivent en haut du Planning : acceptez ou refusez. Pour une absence de dernière minute : touchez l’horaire → « Trouver un remplaçant ».'],
+      ['Heures', 'Heures → vérifiez les retards et les oublis de badge, puis validez la semaine.'],
+    ],
+  },
+  {
+    id: 'salarie', title: 'Salarié', who: 'Tout le monde dans l’équipe',
+    items: [
+      ['Voir mon planning', 'Ouvrez Relève : Accueil montre aujourd’hui et le prochain service, Planning la semaine. Sans réseau, le dernier planning ouvert reste affiché.'],
+      ['Être prévenu', 'Profil → « Activer les notifications ». Sur iPhone : d’abord Partager → « Sur l’écran d’accueil », puis ouvrez Relève depuis l’écran d’accueil.'],
+      ['Pointer', 'Sur la tablette de la badgeuse, tapez votre code à 4 chiffres (Profil le rappelle) : arrivée, pause, départ.'],
+      ['Demander une absence', 'Planning → « Demander une absence » : congés, RTT, arrêt maladie… Votre responsable répond dans l’appli.'],
+      ['Dire quand je ne peux pas travailler', 'Planning → Mes disponibilités : un jour précis ou chaque semaine, toute la journée ou des heures.'],
+      ['Échanger un horaire', 'Planning → sous un horaire, « Proposer à un collègue ». Un collègue le prend, votre responsable valide.'],
+      ['Missions et remplacements', 'Quand on cherche quelqu’un (extra ou remplacement urgent), vous recevez une notification : Planning → « Je suis disponible ». Le responsable choisit et vous confirme.'],
+      ['Mon dossier et mon contrat', 'Profil → Mon dossier : documents, contrat à lire et signer.'],
+    ],
+  },
+  {
+    id: 'rh', title: 'RH et comptabilité', who: 'Accès donnés par la direction',
+    items: [
+      ['Ressources humaines', 'Équipe : fiches, dossiers, contrats, documents, soldes de congés. Planning : absences à accepter ou marquer ; le reste en lecture. Heures : consultation et rapports.'],
+      ['Comptabilité', 'Heures : pointages, validation, clôture du mois, export paie, rapports. Pilotage : coûts et comparaison des établissements. Planning en lecture ; pas d’accès aux dossiers des salariés.'],
+    ],
+  },
+];
+
+const FAQ: [string, string][] = [
+  ['J’ai oublié mon mot de passe', 'Employé ou manager : demandez un nouveau lien à votre responsable (Équipe → Nouveau lien). Direction, RH, comptabilité : un autre compte de la direction peut vous envoyer un nouveau lien (Équipe → Direction). Sinon, signalez-le ci-dessous.'],
+  ['J’ai perdu le téléphone de la double authentification', 'Un autre compte de la direction peut la désactiver pour vous (Équipe → Direction). Vous pourrez la réactiver avec votre nouveau téléphone.'],
+  ['Les notifications n’arrivent pas', 'Vérifiez Profil → notifications activées. Sur iPhone, Relève doit être ouvert depuis l’écran d’accueil (iOS 16.4 ou plus récent).'],
+  ['Comment récupérer nos données ?', 'Réglages → Sécurité → « Télécharger toutes nos données » (direction) : un fichier .zip avec l’équipe, le planning, les pointages, les absences, les contrats, les documents et l’historique, lisible dans Excel.'],
+  ['Qui voit quoi ?', 'Chaque salarié voit seulement son planning publié, ses heures et son dossier. Un manager voit les postes qui lui sont confiés. La direction voit tout son établissement ; un administrateur voit tous ses établissements. Chaque ouverture d’un dossier salarié est notée.'],
+];
+
+export default async function Page() {
+  const u = await currentUser().catch(() => null);
+  const acc = u ? accessOf(u) : null;
+  const mine = !u ? null : u.role === 'employee' ? (u.is_lead ? 'manager' : 'salarie') : acc === 'rh' || acc === 'accountant' ? 'rh' : 'direction';
+  const order = mine ? [...GUIDES.filter((g) => g.id === mine), ...GUIDES.filter((g) => g.id !== mine)] : GUIDES;
+  const back = !u ? '/' : u.role === 'manager' || u.is_lead ? '/gestion' : '/espace';
+  return (
+    <main className="wrap" style={{ paddingTop: 28, paddingBottom: 60, maxWidth: 860 }}>
+      <div className="stack" style={{ gap: 20 }}>
+        <Link href={back} className="mute small">← Retour à Relève</Link>
+        <div className="stack" style={{ gap: 6 }}>
+          <h1>Aide</h1>
+          <p className="soft" style={{ margin: 0 }}>Des réponses pas à pas, selon ce que vous faites dans Relève. Un problème ? Signalez-le en bas de la page : vous suivez la réponse ici.</p>
+        </div>
+        <nav className="chips" aria-label="Guides">
+          {order.map((g) => <a key={g.id} className="chip" href={`#${g.id}`}>{g.title}</a>)}
+          <a className="chip" href="#faq">Questions fréquentes</a>
+          <a className="chip" href="#signaler">Signaler un problème</a>
+        </nav>
+        {order.map((g, gi) => (
+          <section key={g.id} id={g.id} className="stack" style={{ gap: 10, scrollMarginTop: 16 }}>
+            <div>
+              <h2 style={{ font: '400 28px var(--title)', color: 'var(--gold2)', margin: 0 }}>{g.title}{mine === g.id ? <span className="pill gold" style={{ marginLeft: 10, verticalAlign: 'middle' }}>Vous</span> : null}</h2>
+              <div className="mute small">{g.who}</div>
+            </div>
+            <div className="card stack" style={{ gap: 0, padding: '4px 18px' }}>
+              {g.items.map(([t, body], i) => (
+                <details key={t} open={gi === 0 && i === 0 && !!mine} style={{ padding: '12px 0', borderTop: i ? '1px solid var(--line)' : 0 }}>
+                  <summary style={{ cursor: 'pointer', fontWeight: 600 }}>{t}</summary>
+                  <p className="soft" style={{ margin: '8px 0 0' }}>{body}</p>
+                </details>
+              ))}
+            </div>
+          </section>
+        ))}
+        <section id="faq" className="stack" style={{ gap: 10, scrollMarginTop: 16 }}>
+          <h2 style={{ font: '400 28px var(--title)', color: 'var(--gold2)', margin: 0 }}>Questions fréquentes</h2>
+          <div className="card stack" style={{ gap: 0, padding: '4px 18px' }}>
+            {FAQ.map(([t, body], i) => (
+              <details key={t} style={{ padding: '12px 0', borderTop: i ? '1px solid var(--line)' : 0 }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 600 }}>{t}</summary>
+                <p className="soft" style={{ margin: '8px 0 0' }}>{body}</p>
+              </details>
+            ))}
+          </div>
+          <div className="mute small">Voir aussi : <Link href="/regles">les règles du temps de travail</Link> · <Link href="/confidentialite">confidentialité</Link>.</div>
+        </section>
+        <section id="signaler" className="stack" style={{ gap: 10, scrollMarginTop: 16 }}>
+          <h2 style={{ font: '400 28px var(--title)', color: 'var(--gold2)', margin: 0 }}>Signaler un problème</h2>
+          <HelpReport signedIn={!!u} />
+          {u && <MyTickets />}
+        </section>
+      </div>
+    </main>
+  );
+}

@@ -13,6 +13,10 @@ import { addDays, contractMinutes, isDate, isTime, mondayOf, today, weekDays, we
 
 export const dynamic = 'force-dynamic';
 
+/** La personne peut tenir ce poste : c'est le sien, ou une de ses compétences (fixées par la direction). */
+const canDo = (u: { poste: string; skills?: string[] | null }, poste: string) =>
+  samePoste(poste, u.poste || '') || (u.skills || []).some((k) => samePoste(k, poste));
+
 async function employee() {
   const u = await currentUser();
   if (!u) throw new AuthError('Connectez-vous.');
@@ -78,13 +82,15 @@ export const GET = guard(async (req) => {
       })(),
       mySwaps: swaps.filter((w) => w.from_user === u.id || w.to_user === u.id)
         .map((w) => ({ id: w.id, shiftId: w.shift_id, day: w.day, start: w.t_start, end: w.t_end, status: w.status, mine: w.from_user === u.id, from: first(w.from_name), to: first(w.to_name) })),
+      // Missions d'extras (ouvertes à son poste, ou à ce qu'il sait faire) et remplacements d'urgence où on lui demande de venir.
       missions: (await q<any>(
-        `select m.id, m.day, m.t_start as start, m.t_end as "end", m.poste, m.places, m.note, m.status, a.status as mine
-           from missions m left join mission_applicants a on a.mission_id = m.id and a.user_id = $2
+        `select m.id, m.day, m.t_start as start, m.t_end as "end", m.poste, m.places, m.note, m.status, m.urgent, m.invited, m.replaces_user, r.name as replaces_name, a.status as mine
+           from missions m left join mission_applicants a on a.mission_id = m.id and a.user_id = $2 left join users r on r.id = m.replaces_user
           where m.org_id = $1 and m.day >= $3 and (m.status = 'open' or a.status in ('applied', 'chosen', 'not_chosen'))
-            and m.status <> 'cancelled' order by m.day, m.t_start limit 20`, [u.org_id, u.id, today()]))
-        .filter((m) => m.poste === '*' || samePoste(m.poste, u.poste || '') || m.mine),
-      offers: swaps.filter((w) => w.status === 'open' && w.from_user !== u.id && samePoste(w.from_poste || '', u.poste || ''))
+            and m.status <> 'cancelled' and (m.replaces_user is null or m.replaces_user <> $2) order by m.urgent desc, m.day, m.t_start limit 20`, [u.org_id, u.id, today()]))
+        .filter((m) => m.mine || (m.invited ? m.invited.includes(u.id) : (m.poste === '*' || canDo(u, m.poste))))
+        .map(({ invited, replaces_user, replaces_name, ...m }) => ({ ...m, replaces: m.urgent ? (replaces_name || '').split(' ')[0] : null })),
+      offers: swaps.filter((w) => w.status === 'open' && w.from_user !== u.id && canDo(u, w.from_poste || ''))
         .map((w) => ({ id: w.id, day: w.day, start: w.t_start, end: w.t_end, note: w.note, from: first(w.from_name) })),
     });
   }
@@ -193,11 +199,13 @@ export const POST = guard(async (req) => {
       await q(`update mission_applicants set status = 'withdrawn' where mission_id = $1 and user_id = $2 and status = 'applied'`, [m.id, u.id]);
       return ok();
     }
-    if (m.poste !== '*' && !samePoste(m.poste, u.poste || '')) throw new UserError('Cette mission est pour un autre poste.');
+    if (m.invited ? !m.invited.includes(u.id) : (m.poste !== '*' && !canDo(u, m.poste))) throw new UserError('Cette mission est pour un autre poste.');
     if (await one('select 1 from shifts where user_id = $1 and day = $2 and (d_on or p_on)', [u.id, m.day])) throw new UserError('Vous travaillez déjà ce jour-là.');
     await q(`insert into mission_applicants(mission_id, user_id) values ($1, $2) on conflict (mission_id, user_id) do update set status = 'applied', created_at = now()
              where mission_applicants.status = 'withdrawn'`, [m.id, u.id]);
-    await tellBosses(u, { title: 'Disponible pour une mission', body: `${u.name} se propose ${rangeText(m.day, m.day)}, ${m.t_start}–${m.t_end}.`, url: '/gestion#planning' }, originOf(req));
+    await tellBosses(u, m.urgent
+      ? { title: 'Remplacement : une personne peut venir', body: `${u.name} peut venir ${rangeText(m.day, m.day)}, ${m.t_start}–${m.t_end}. Choisissez dans le planning.`, url: '/gestion#planning' }
+      : { title: 'Disponible pour une mission', body: `${u.name} se propose ${rangeText(m.day, m.day)}, ${m.t_start}–${m.t_end}.`, url: '/gestion#planning' }, originOf(req));
     return ok();
   }
 
@@ -208,8 +216,8 @@ export const POST = guard(async (req) => {
     if (await one(`select 1 from shift_swaps where shift_id = $1 and status in ('open', 'taken')`, [sh.id])) throw new UserError('Cet horaire est déjà proposé.');
     await q(`insert into shift_swaps(org_id, shift_id, from_user, day, t_start, t_end, note) values ($1, $2, $3, $4, $5, $6, $7)`,
       [u.org_id, sh.id, u.id, sh.day, sh.p_start, sh.p_end, String(b.note ?? '').trim().slice(0, 200)]);
-    const mates = (await q<{ id: string; poste: string }>(`select id, poste from users where org_id = $1 and role = 'employee' and active and id <> $2`, [u.org_id, u.id]))
-      .filter((m) => samePoste(m.poste || '', u.poste || ''));
+    const mates = (await q<{ id: string; poste: string; skills: string[] }>(`select id, poste, skills from users where org_id = $1 and role = 'employee' and active and id <> $2`, [u.org_id, u.id]))
+      .filter((m) => canDo(m, u.poste || ''));
     await sendPush(mates.map((m) => m.id), { title: 'Horaire proposé', body: `${u.name.split(' ')[0]} propose son horaire ${rangeText(sh.day, sh.day)}, ${sh.p_start}–${sh.p_end}.`, url: '/espace#planning' }, originOf(req)).catch(() => 0);
     return ok();
   }
@@ -220,7 +228,7 @@ export const POST = guard(async (req) => {
                                where w.id::text = $1 and w.org_id = $2`, [String(b.id || ''), u.org_id]);
     if (!w || w.status !== 'open' || w.day < today()) throw new UserError('Cet horaire n’est plus proposé.');
     if (w.from_user === u.id) throw new UserError('C’est votre propre horaire.');
-    if (!samePoste(w.from_poste || '', u.poste || '')) throw new UserError('Cet horaire est proposé à un autre poste.');
+    if (!canDo(u, w.from_poste || '')) throw new UserError('Cet horaire est proposé à un autre poste.');
     if (await one(`select 1 from shifts where user_id = $1 and day = $2 and (p_on or d_on)`, [u.id, w.day])) throw new UserError('Vous travaillez déjà ce jour-là.');
     if (await one(`select 1 from absences where user_id = $1 and day = $2`, [u.id, w.day])) throw new UserError('Vous êtes absent ce jour-là.');
     const mineU = await q<Unavail>('select id, user_id, weekday, day, t_start, t_end, note from unavailability where user_id = $1', [u.id]);

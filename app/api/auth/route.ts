@@ -1,4 +1,6 @@
-import { checkPassword, clearSession, hashPassword, newToken, setSession } from '@/lib/auth';
+import QRCode from 'qrcode';
+import { checkPassword, clearSession, currentUser, hashPassword, newToken, setSession } from '@/lib/auth';
+import { checkCode, newSecret, otpauthUrl } from '@/lib/totp';
 import { one, q, tx } from '@/lib/db';
 import { guard, ok, readBody, str, UserError } from '@/lib/http';
 import { cleanPlace, placeFromText } from '@/lib/address';
@@ -47,7 +49,7 @@ export const POST = guard(async (req) => {
   if (action === 'login') {
     const identifier = normIdentifier(b.identifier);
     const password = String(b.password || '');
-    const u = await one<any>('select id, role, password_hash from users where identifier=$1 and active', [identifier]);
+    const u = await one<any>('select id, role, password_hash, totp_on, totp_secret from users where identifier=$1 and active', [identifier]);
     if (!u || !checkPassword(password, u.password_hash)) {
       // Pas encore de compte : peut-être une demande pour rejoindre un établissement qui attend.
       const r = !u && await one<any>(
@@ -59,6 +61,11 @@ export const POST = guard(async (req) => {
           : `${r.org} n'a pas accepté ta demande. Parles-en à ton responsable.`);
       }
       throw new UserError('Identifiant ou mot de passe incorrect.');
+    }
+    // Double authentification : après le mot de passe, le code à 6 chiffres de l'application d'authentification.
+    if (u.totp_on) {
+      if (!String(b.code || '').trim()) return ok({ code: true });
+      if (!checkCode(u.totp_secret, b.code)) throw new UserError('Code incorrect : tapez le code à 6 chiffres affiché en ce moment dans votre application d’authentification.');
     }
     await setSession(u.id);
     return ok({ role: u.role });
@@ -76,7 +83,7 @@ export const POST = guard(async (req) => {
     if (!token) throw new UserError('Lien invalide.');
     if (identifier.length < 6) throw new UserError('Indiquez votre numéro de téléphone ou votre e-mail.');
     checkNewPassword(password);
-    const u = await one<any>('select id from users where invite_token=$1 and active', [token]);
+    const u = await one<any>('select id, role from users where invite_token=$1 and active', [token]);
     if (!u) throw new UserError('Ce lien a déjà servi ou a été remplacé. Demandez un nouveau lien à votre responsable.');
     if (await one('select 1 from users where identifier=$1 and id<>$2', [identifier, u.id]))
       throw new UserError('Cet identifiant est déjà utilisé par un autre compte.');
@@ -84,7 +91,26 @@ export const POST = guard(async (req) => {
       [identifier, hashPassword(password), u.id]);
     await q('delete from join_requests where identifier = $1', [identifier]);
     await setSession(u.id);
-    return ok({ role: 'employee' });
+    return ok({ role: u.role });
+  }
+
+  if (action === 'totp-start' || action === 'totp-enable' || action === 'totp-disable') {
+    // Double authentification du compte connecté (direction et managers) : on scanne un QR code, puis on confirme avec un code.
+    const me = await currentUser();
+    if (!me) throw new UserError('Connectez-vous.');
+    const row = await one<{ identifier: string | null; totp_secret: string | null; totp_on: boolean }>('select identifier, totp_secret, totp_on from users where id = $1', [me.id]);
+    if (action === 'totp-start') {
+      if (row?.totp_on) throw new UserError('La double authentification est déjà active.');
+      const secret = newSecret();
+      await q('update users set totp_secret = $1 where id = $2', [secret, me.id]);
+      const url = otpauthUrl(secret, row?.identifier || me.name);
+      const svg = await QRCode.toString(url, { type: 'svg', margin: 1, width: 200, color: { dark: '#0d0c0a', light: '#ffffff' } });
+      return ok({ secret: secret.replace(/(.{4})/g, '$1 ').trim(), svg, url });
+    }
+    if (!checkCode(row?.totp_secret || null, b.code)) throw new UserError('Code incorrect : tapez le code à 6 chiffres affiché en ce moment dans l’application.');
+    if (action === 'totp-enable') await q('update users set totp_on = true where id = $1', [me.id]);
+    else await q('update users set totp_on = false, totp_secret = null where id = $1', [me.id]);
+    return ok({ on: action === 'totp-enable' });
   }
 
   throw new UserError('Action inconnue.');

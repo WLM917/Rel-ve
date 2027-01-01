@@ -2,7 +2,7 @@
 import { CounterCard } from './Counter';
 import { splitText } from '@/lib/rules';
 import { useCallback, useEffect, useState } from 'react';
-import { balance, cap, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today, TONE } from '@/lib/util';
+import { addDays, balance, cap, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today, TONE } from '@/lib/util';
 import { ABSENCES, rangeText } from '@/lib/absence';
 import { unavailOn, unavailText, unavailWhen, WEEKDAY_NAMES } from '@/lib/avail';
 import { api, Bell, logout, useAction, WeekNav } from './ui';
@@ -23,7 +23,19 @@ export function Espace({ me, demo, lead }: { me: Me; demo?: boolean; lead?: stri
   const [tab, setTab] = useState<string>('accueil');
   const [start, setStart] = useState(mondayOf(today()));
   const unread = useUnread();
-  useEffect(() => { if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {}); }, []);
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+    // Garder cette page, ses fichiers et le planning de la semaine sur le téléphone, pour les voir sans réseau
+    // (la première fois, la page est chargée avant que le service worker s'en occupe).
+    const warm = () => {
+      const files = performance.getEntriesByType('resource').map((e) => e.name).filter((u) => u.includes('/_next/static/'));
+      for (const u of ['/espace', `/api/employee?view=week&start=${mondayOf(today())}`, '/api/employee?view=home', ...files])
+        fetch(u, { credentials: 'same-origin', headers: u === '/espace' ? { accept: 'text/html' } : {} }).catch(() => {});
+    };
+    if (navigator.serviceWorker.controller) warm();
+    else navigator.serviceWorker.addEventListener('controllerchange', warm, { once: true });
+  }, []);
   useEffect(() => {
     const read = () => { const h = window.location.hash.slice(1); if (TABS.some(([k]) => k === h)) setTab(h); };
     read();
@@ -38,6 +50,7 @@ export function Espace({ me, demo, lead }: { me: Me; demo?: boolean; lead?: stri
         <span className="mute small">{me.org}</span>
       </header>
       {demo && <DemoBarEmployee name={me.name.split(' ')[0]} />}
+      <OfflineBar />
       {lead && (
         <a href="/gestion" className="row between" style={{ margin: '10px 18px 0', padding: '12px 16px', borderRadius: 16, background: 'var(--gold2)', color: 'var(--dark)', textDecoration: 'none' }}>
           <span><b>Vous êtes manager</b><br /><span className="small">{lead}</span></span>
@@ -65,6 +78,28 @@ export function Espace({ me, demo, lead }: { me: Me; demo?: boolean; lead?: stri
   );
 }
 
+/** Noter quand le planning a été chargé avec du réseau (pour dire de quand date ce qu'on voit hors connexion). */
+const synced = () => { try { if (navigator.onLine) localStorage.setItem('releve-sync', new Date().toISOString()); } catch { /* stockage indisponible */ } };
+
+/** Sans réseau : le dernier planning ouvert reste affiché (gardé sur le téléphone), avec sa date. */
+function OfflineBar() {
+  const [off, setOff] = useState(false);
+  const [at, setAt] = useState('');
+  useEffect(() => {
+    const upd = () => { setOff(!navigator.onLine); try { setAt(localStorage.getItem('releve-sync') || ''); } catch { /* */ } };
+    upd();
+    window.addEventListener('online', upd); window.addEventListener('offline', upd);
+    return () => { window.removeEventListener('online', upd); window.removeEventListener('offline', upd); };
+  }, []);
+  if (!off) return null;
+  const when = at ? new Date(at).toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
+  return (
+    <div role="status" style={{ margin: '10px 18px 0', padding: '10px 14px', borderRadius: 14, border: '1px solid var(--warn)', color: 'var(--warn)' }} className="small">
+      <b>Hors connexion.</b> Vous voyez le dernier planning enregistré sur ce téléphone{when ? ` (${when})` : ''}. La badgeuse, les demandes et les messages reviendront avec le réseau.
+    </div>
+  );
+}
+
 function Mission({ me }: { me: Me }) {
   if (me.contract !== 'interim' || !me.missionStart || !me.missionEnd) return null;
   const day = (s: string) => new Date(s + 'T12:00:00Z').getTime();
@@ -84,7 +119,7 @@ function Accueil({ me, goPlanning, goProfil, goHeures }: any) {
   const [d, setD] = useState<any>(null);
   const [push, setPush] = useState<string>('');
   const a = useAction();
-  const load = useCallback(async () => setD(await api('/api/employee?view=home')), []);
+  const load = useCallback(async () => { setD(await api('/api/employee?view=home')); synced(); }, []);
   useEffect(() => { load().catch((e) => a.setErr(e.message)); pushState().then(setPush); }, [load]);
   if (!d) return <p className="mute">{a.err || 'Chargement…'}</p>;
   const ongoing = d.sessionsToday.find((s: any) => s.ongoing);
@@ -138,8 +173,10 @@ function Accueil({ me, goPlanning, goProfil, goHeures }: any) {
 function PlanningEmp({ me, start, setStart }: any) {
   const [d, setD] = useState<any>(null);
   const a = useAction();
-  const load = useCallback(async () => setD(await api(`/api/employee?view=week&start=${start}`)), [start]);
-  useEffect(() => { setD(null); load().catch((e) => a.setErr(e.message)); }, [load]);
+  const load = useCallback(async () => { setD(await api(`/api/employee?view=week&start=${start}`)); synced(); }, [start]);
+  useEffect(() => { setD(null); load().catch((e) => a.setErr(navigator.onLine ? e.message : 'Hors connexion : cette semaine n’a pas encore été ouverte sur ce téléphone.')); }, [load]);
+  // « Je ne pourrai pas venir » sous un horaire : la demande d'absence s'ouvre sur ce jour-là.
+  const [ask, setAsk] = useState<{ code: string; from: string; n: number } | null>(null);
   const t = today();
   const min = me.missionStart ? mondayOf(me.missionStart) : undefined;
   const max = me.missionEnd ? mondayOf(me.missionEnd) : undefined;
@@ -163,6 +200,7 @@ function PlanningEmp({ me, start, setStart }: any) {
                     <div key={s.id} className="stack" style={{ gap: 2 }}>
                       <div className="row between"><b>{s.start} – {s.end}</b><span className="mute small">{s.label}</span></div>
                       <SwapLine shift={s} swap={d.mySwaps.find((w: any) => w.shiftId === s.id && w.mine && (w.status === 'open' || w.status === 'taken'))} future={day >= t} reload={load} />
+                      {day >= t && day <= addDays(t, 2) && !asked && <div><button type="button" className="linkish small" onClick={() => { setAsk({ code: 'AM', from: day, n: Date.now() }); setTimeout(() => document.getElementById('absence-ask')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50); }}>Je ne pourrai pas venir</button></div>}
                     </div>
                   )) : <span className="mute">{out ? 'Hors mission' : 'Repos'}</span>}
                   {un.length > 0 && <span className="small" style={{ color: 'var(--warn)' }}>Vous avez dit ne pas pouvoir : {un.map(unavailText).join(', ')}</span>}
@@ -183,7 +221,7 @@ function PlanningEmp({ me, start, setStart }: any) {
           <div style={{ textAlign: 'right' }}><b className="gold" style={{ fontSize: 24 }}>{String(d.leave.balance).replace('.', ',')} j</b>{d.leave.planned > 0 && <div className="mute small">dont {d.leave.planned} posé{d.leave.planned > 1 ? 's' : ''} à venir</div>}</div>
         </div>
       )}
-      {d && <AbsenceAsk onSent={load} />}
+      {d && <AbsenceAsk onSent={load} preset={ask} />}
       {d && <MyRequests list={d.requests} reload={load} />}
       {d && <Availability list={d.unavail} reload={load} />}
     </>
@@ -191,7 +229,7 @@ function PlanningEmp({ me, start, setStart }: any) {
 }
 
 /** Demander une absence à son responsable : mêmes types que dans le planning du responsable. */
-function AbsenceAsk({ onSent }: { onSent: () => Promise<void> }) {
+function AbsenceAsk({ onSent, preset }: { onSent: () => Promise<void>; preset?: { code: string; from: string; n: number } | null }) {
   const [open, setOpen] = useState(false);
   const [code, setCode] = useState('CP');
   const [other, setOther] = useState('');
@@ -200,6 +238,7 @@ function AbsenceAsk({ onSent }: { onSent: () => Promise<void> }) {
   const [note, setNote] = useState('');
   const [done, setDone] = useState('');
   const a = useAction();
+  useEffect(() => { if (preset) { setCode(preset.code); setFrom(preset.from); setTo(preset.from); setDone(''); setOpen(true); } }, [preset?.n]);
   const send = () => a.run(async () => {
     await api('/api/employee', { action: 'absence-request', code: code === 'AUTRE' ? other : code, from, to: to || from, note });
     setOpen(false); setFrom(''); setTo(''); setNote(''); setOther('');
@@ -207,14 +246,15 @@ function AbsenceAsk({ onSent }: { onSent: () => Promise<void> }) {
     await onSent();
   });
   if (!open) return (
-    <div className="stack" style={{ gap: 8 }}>
+    <div className="stack" style={{ gap: 8 }} id="absence-ask">
       {done && <div className="note" role="status">{done}</div>}
       <button type="button" className="btn gold block" onClick={() => { setOpen(true); setDone(''); }}>Demander une absence</button>
     </div>
   );
   return (
-    <div className="card stack">
+    <div className="card stack" id="absence-ask">
       <h3>Demander une absence</h3>
+      {preset && from === preset.from && from <= addDays(today(), 1) && <div className="soft small">Pour aujourd’hui ou demain : votre responsable est prévenu tout de suite et peut chercher un remplaçant. Appelez-le aussi si c’est urgent.</div>}
       <div className="chips" role="group" aria-label="Type d'absence">
         {ABSENCES.map(([c, l]) => <button key={c} type="button" className="chip" aria-pressed={code === c} onClick={() => setCode(c)}>{l}</button>)}
         <button type="button" className="chip" aria-pressed={code === 'AUTRE'} onClick={() => setCode('AUTRE')}>Autre code</button>
@@ -391,6 +431,7 @@ function Profil({ me }: { me: Me }) {
         {push === 'none' && <div className="soft small">Ce navigateur ne gère pas les notifications. Essayez avec Chrome ou Safari à jour.</div>}
         <div className="err" role="alert">{a.err}</div>
       </div>
+      <a className="btn" href="/aide">Aide et signaler un problème</a>
       <button className="btn" onClick={logout}>Se déconnecter</button>
     </>
   );
@@ -515,9 +556,10 @@ function Missions({ list, reload }: { list: any[]; reload: () => Promise<void> }
   const state: Record<string, [string, string]> = { applied: ['Vous êtes proposé · en attente', 'var(--gold2)'], chosen: ['Vous êtes choisi : l’horaire est dans votre planning', 'var(--ok)'], not_chosen: ['Pourvue par quelqu’un d’autre', 'var(--mute)'] };
   return (
     <div className="card line stack" style={{ gap: 10, borderColor: 'var(--gold2)' }}>
-      <h3>Missions à pourvoir</h3>
+      <h3>{list.some((m) => m.urgent && m.status === 'open') ? 'Remplacements et missions' : 'Missions à pourvoir'}</h3>
       {list.map((m) => (
         <div key={m.id} className="stack" style={{ gap: 4, paddingTop: 8, borderTop: '1px solid var(--line)' }}>
+          {m.urgent && <div className="small" style={{ color: 'var(--warn)', fontWeight: 700 }}>Remplacement urgent{m.replaces ? ` · à la place de ${m.replaces}` : ''}</div>}
           <div><b>{cap(rangeText(m.day, m.day))}, {m.start}–{m.end}</b> <span className="mute small">· {m.poste === '*' ? 'toute l’équipe' : m.poste}{m.places > 1 ? ` · ${m.places} places` : ''}</span></div>
           {m.note && <div className="soft small">« {m.note} »</div>}
           {m.mine && state[m.mine] && <div className="small" style={{ color: state[m.mine][1], fontWeight: 600 }}>{state[m.mine][0]}</div>}

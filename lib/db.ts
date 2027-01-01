@@ -335,6 +335,63 @@ create table if not exists org_access (
   created_at timestamptz not null default now(),
   primary key (user_id, org_id)
 );
+-- Compétences : les autres postes qu'une personne sait tenir (une femme de chambre qui remplace la gouvernante).
+alter table users add column if not exists skills text[] not null default '{}';
+-- Accès de la direction : administrateur du groupe (vide = ancien compte), direction d'un établissement, RH, comptabilité.
+alter table users add column if not exists access text;
+-- Double authentification (application d'authentification, code à 6 chiffres).
+alter table users add column if not exists totp_secret text;
+alter table users add column if not exists totp_on boolean not null default false;
+-- Jour où la personne a quitté l'équipe (pour l'évolution des effectifs).
+alter table users add column if not exists left_at date;
+-- Remplacement d'urgence : une mission qui remplace l'horaire d'une personne absente, envoyée à certaines personnes.
+alter table missions add column if not exists urgent boolean not null default false;
+alter table missions add column if not exists replaces_shift uuid references shifts(id) on delete set null;
+alter table missions add column if not exists replaces_user uuid references users(id) on delete set null;
+alter table missions add column if not exists invited uuid[];
+-- Clôture du mois : le mois est vérifié puis verrouillé ; on peut le rouvrir exceptionnellement (motif gardé dans l'historique).
+create table if not exists month_closures (
+  org_id uuid not null references orgs(id) on delete cascade,
+  month text not null,
+  status text not null default 'closed',
+  closed_by uuid references users(id) on delete set null,
+  closed_at timestamptz not null default now(),
+  reopened_by uuid references users(id) on delete set null,
+  reopened_at timestamptz,
+  reason text not null default '',
+  primary key (org_id, month)
+);
+-- Qui a consulté le dossier d'un salarié (dossier, document, contrat).
+create table if not exists access_log (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  actor_id uuid references users(id) on delete set null,
+  target_user_id uuid references users(id) on delete set null,
+  kind text not null,
+  detail text not null default '',
+  at timestamptz not null default now()
+);
+create index if not exists access_log_org on access_log(org_id, at desc);
+create index if not exists access_log_target on access_log(target_user_id, at desc);
+-- Centre d'aide : les problèmes signalés depuis l'appli, et la réponse du support.
+create table if not exists support_tickets (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid references orgs(id) on delete set null,
+  user_id uuid references users(id) on delete set null,
+  name text not null default '',
+  contact text not null default '',
+  subject text not null,
+  body text not null,
+  page text not null default '',
+  ua text not null default '',
+  status text not null default 'open',
+  answer text not null default '',
+  created_at timestamptz not null default now(),
+  answered_at timestamptz
+);
+create index if not exists support_tickets_status on support_tickets(status, created_at desc);
+create table if not exists support_hits (ip text not null, at timestamptz not null default now());
+create index if not exists support_hits_ip on support_hits(ip, at);
 commit;
 `;
 

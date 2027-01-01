@@ -1,6 +1,7 @@
 import { notFound, redirect } from 'next/navigation';
-import { currentUser } from '@/lib/auth';
-import { one } from '@/lib/db';
+import { accessOf, currentUser } from '@/lib/auth';
+import { can } from '@/lib/access';
+import { one, q } from '@/lib/db';
 import { PrintButton } from './PrintButton';
 
 export const dynamic = 'force-dynamic';
@@ -17,7 +18,10 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
   const c = await one<any>(
     `select c.*, o.name as org_name from contracts c join orgs o on o.id = c.org_id
       where c.id = $1 and c.org_id = $2 and c.status <> 'cancelled'`, [id, u.org_id]);
-  if (!c || (u.role !== 'manager' && (c.user_id !== u.id || c.status === 'draft'))) notFound();
+  const boss = u.role === 'manager' && can.dossiers(accessOf(u));
+  if (!c || (!boss && (c.user_id !== u.id || c.status === 'draft'))) notFound();
+  if (boss && c.user_id !== u.id)
+    await q('insert into access_log(org_id, actor_id, target_user_id, kind, detail) values ($1, $2, $3, $4, $5)', [u.org_id, u.id, c.user_id, 'contrat', String(c.title || '').slice(0, 200)]).catch(() => 0);
 
   return (
     <main className="contract-page">

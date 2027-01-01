@@ -79,6 +79,7 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
   useEffect(() => { if (focus) setOnly({ label: focus.label, postes: focus.postes }); }, [focus]);
   useEffect(() => { if (focus && d) focusBox.current?.scrollIntoView({ block: 'start' }); }, [focus, !!d]);
   const [sel, setSel] = useState<Sel>(null);
+  const [replace, setReplace] = useState<string | null>(null);
   const [msg, setMsg] = useState('');
   const [importing, setImporting] = useState(false);
   const a = useAction();
@@ -97,6 +98,8 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
   const posteList = [...new Set(d.employees.map((e: any) => (e.poste || '').trim()).filter(Boolean))].sort() as string[];
   const hot = focus && d.days.includes(focus.day) ? focus.day : null;
   const goFocus = (f: Focus) => { if (setFocus) setFocus(f); else setOnly({ label: f.label, postes: f.postes }); };
+  // RH et comptabilité : le planning en lecture (la RH marque quand même les absences).
+  const canPlan = d.can?.plan !== false;
 
   return (
     <div className="stack" style={{ gap: 18 }}>
@@ -113,7 +116,9 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
       {mode === 'month' && <MonthView start={start} only={only} onOpen={(userId: string, day: string) => { setStart(mondayOf(day)); setMode('week'); setSel({ userId, day }); }} />}
       {mode === 'week' && <>
 
-      <div className="row between">
+      {!canPlan && <div className="card line soft small">Vous voyez le planning sans le modifier{d.can?.team ? ' ; vous pouvez marquer ou accepter les absences' : ''}. Les horaires sont faits par la direction et les managers.</div>}
+      {d.closed?.length > 0 && <div className="card line small" style={{ borderColor: 'var(--gold2)' }}>Cette semaine touche un mois clôturé : ces jours-là ne changent plus. Pour corriger, rouvrez le mois dans Heures.</div>}
+      {canPlan && <div className="row between">
         <div className="row">
           <button className={d.dirty ? 'btn gold' : 'btn'} disabled={a.busy || !d.dirty}
             onClick={() => a.run(async () => {
@@ -141,14 +146,14 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
             )}
           </div>
         )}
-      </div>
+      </div>}
       {(msg || a.err) && <div role="status" className={a.err ? 'err' : 'note'}>{a.err || msg}</div>}
       {d.seen.unseen.length > 0 && <div className="mute small">Pas encore vu : {d.seen.unseen.join(', ')}</div>}
       {d.holidays?.some(Boolean) && <div className="mute small">Jour férié cette semaine : {d.days.map((day: string, i: number) => d.holidays[i] ? `${d.holidays[i]} (${longDay(day)})` : null).filter(Boolean).join(', ')}.</div>}
       {d.alerts?.length > 0 && <LawAlerts list={d.alerts} convention={d.convention} />}
       <AbsRequests list={d.absRequests || []} reload={load} />
-      <SwapRequests list={d.swaps || []} reload={load} />
-      <MissionsCard list={d.missions || []} presets={d.presets} postes={[...new Set(d.employees.map((e: any) => (e.poste || '').trim()).filter(Boolean))].sort() as string[]} reload={load} draft={missionDraft} clearDraft={() => setMissionDraft(null)} />
+      {canPlan && <SwapRequests list={d.swaps || []} reload={load} />}
+      {canPlan && <MissionsCard onReplace={setReplace} list={d.missions || []} presets={d.presets} postes={[...new Set(d.employees.map((e: any) => (e.poste || '').trim()).filter(Boolean))].sort() as string[]} reload={load} draft={missionDraft} clearDraft={() => setMissionDraft(null)} />}
       {d.shortages?.length > 0 && (
         <div className="stack" style={{ gap: 6 }}>
           <Shortages list={d.shortages} onAdd={(day, x) => goFocus(focusOf(day, x))} onMission={(day, x) => { setMissionDraft({ day, poste: x.postes?.[0] || x.poste }); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />
@@ -187,7 +192,7 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
             {d.canImport && <button className="btn" onClick={() => setImporting(true)}>Importer mon planning (Excel)</button>}</div>
         </div>
       ) : (
-        <div className="scroll card" style={{ padding: 0 }} ref={grid} onPointerDown={mouseDown}>
+        <div className="scroll card" style={{ padding: 0 }} ref={canPlan ? grid : undefined} onPointerDown={canPlan ? mouseDown : undefined}>
           <table className="plan">
             <thead>
               <tr>
@@ -272,17 +277,21 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
       )}
 
       {sel && emp && (
-        <Editor emp={emp} day={sel.day} presets={d.presets} notYet={before(emp, sel.day)}
+        <Editor emp={emp} day={sel.day} presets={d.presets} notYet={before(emp, sel.day)} canPlan={canPlan} canAbs={canPlan || !!d.can?.team}
+          locked={(d.closed || []).includes(sel.day.slice(0, 7))}
+          gone={d.shifts.filter((s: any) => s.user_id === sel.userId && s.day === sel.day && !s.d_on && s.p_on)}
+          onReplace={(id: string) => { setSel(null); setReplace(id); }}
           absence={(d.absences || []).find((x: any) => x.user_id === sel.userId && x.day === sel.day)?.code || ''}
           shifts={d.shifts.filter((s: any) => s.user_id === sel.userId && s.day === sel.day && s.d_on)}
           unavail={(d.unavail || []).filter((x: any) => x.user_id === sel.userId && x.day === sel.day).map((x: any) => x.text)}
           reload={load} close={() => setSel(null)} />
       )}
+      {replace && <Replace shiftId={replace} close={() => setReplace(null)} done={async (m: string) => { setReplace(null); setMsg(m); await load(); }} />}
     </div>
   );
 }
 
-function Editor({ emp, day, presets, notYet, absence, shifts, unavail = [], reload, close }: any) {
+function Editor({ emp, day, presets, notYet, absence, shifts, gone = [], unavail = [], reload, close, canPlan = true, canAbs = true, locked = false, onReplace }: any) {
   const a = useAction();
   const [custom, setCustom] = useState(false);
   const [warning, setWarning] = useState('');
@@ -311,17 +320,30 @@ function Editor({ emp, day, presets, notYet, absence, shifts, unavail = [], relo
           </div>
           {unavail.length > 0 && <div className="card line small" style={{ padding: 12, borderColor: 'var(--warn)', color: 'var(--warn)' }}>{emp.name.split(' ')[0]} a indiqué ne pas être disponible : {unavail.join(', ')}.</div>}
           {warning && <div className="small" role="status" style={{ color: 'var(--warn)' }}>Horaire enregistré. {warning}</div>}
-          {shifts.length === 0 && !absence && <div className="mute">Repos pour l'instant.</div>}
+          {locked && <div className="card line small" style={{ padding: 12, borderColor: 'var(--gold2)' }}>Ce mois est clôturé : rien ne change ce jour-là. Pour corriger, rouvrez le mois dans Heures.</div>}
+          {shifts.length === 0 && !absence && !gone.length && <div className="mute">Repos pour l'instant.</div>}
+          {gone.map((s: any) => (
+            <div key={s.id} className="card line row between" style={{ padding: 12, borderColor: 'var(--warn)' }}>
+              <span>Horaire retiré : <b>{s.p_start}–{s.p_end}</b><div className="mute small">Encore visible par {emp.name.split(' ')[0]} jusqu’à la publication.</div></span>
+              {canPlan && !locked && day >= today() && <button className="btn gold small" onClick={() => onReplace(s.id)}>Trouver un remplaçant</button>}
+            </div>
+          ))}
           {absence && (
             <div className="card line row between" style={{ padding: 12 }}>
               <span>Absence : <b>{absence}</b>{ABS_LABEL[absence] ? ` (${ABS_LABEL[absence]})` : ''}</span>
-              <button className="btn small" disabled={a.busy} onClick={() => setAbs('')}>Enlever l’absence</button>
+              {canAbs && !locked && <button className="btn small" disabled={a.busy} onClick={() => setAbs('')}>Enlever l’absence</button>}
             </div>
           )}
-          {shifts.map((s: any) => <ShiftRow key={s.id + s.d_start + s.d_end + s.d_label} s={s} busy={a.busy} onSave={save} onDelete={() => del(s.id)} />)}
+          {!canPlan && shifts.map((s: any) => <div key={s.id} className="card line row between" style={{ padding: 12 }}><b>{s.d_start}–{s.d_end}</b><span className="mute">{s.d_label}</span></div>)}
+          {canPlan && shifts.map((s: any) => (
+            <div key={s.id + s.d_start + s.d_end + s.d_label} className="stack" style={{ gap: 6 }}>
+              <ShiftRow s={s} busy={a.busy || locked} onSave={save} onDelete={() => del(s.id)} />
+              {!locked && day >= today() && <div><button type="button" className="btn small" onClick={() => onReplace(s.id)}>Absent ? Trouver un remplaçant</button></div>}
+            </div>
+          ))}
           {custom && <ShiftRow s={{ d_label: '', d_start: '09:00', d_end: '17:00' }} busy={a.busy} onSave={save} onDelete={() => setCustom(false)} />}
           {notYet && <div className="note" style={{ color: 'var(--warn)' }}>{emp.name} débute le {dayMonth(emp.hire_date)} : retirez cet horaire. Pour un début plus tôt, changez la date d’embauche dans sa fiche (Équipe).</div>}
-          {!notYet && <div className="stack" style={{ gap: 8 }}>
+          {!notYet && canPlan && !locked && <div className="stack" style={{ gap: 8 }}>
             <div className="soft small">Ajouter un horaire</div>
             <div className="chips">
               {presets.map((p: any) => (
@@ -331,7 +353,7 @@ function Editor({ emp, day, presets, notYet, absence, shifts, unavail = [], relo
               <button className="chip" onClick={() => setCustom(true)}>Autre horaire</button>
             </div>
           </div>}
-          {!notYet && !absence && (
+          {!notYet && !absence && canAbs && !locked && (
             <div className="stack" style={{ gap: 8 }}>
               <div className="soft small">Ou marquer une absence{shifts.length ? ' (ses horaires de ce jour-là seront retirés)' : ''}</div>
               <div className="chips">
@@ -345,7 +367,7 @@ function Editor({ emp, day, presets, notYet, absence, shifts, unavail = [], relo
               </div>
             </div>
           )}
-          {shifts.length > 0 && (
+          {shifts.length > 0 && canPlan && !locked && (
             <button className="btn danger" disabled={a.busy} onClick={() => a.run(async () => {
               for (const s of shifts) await api('/api/manager', { action: 'shift-delete', id: s.id });
               await reload();
@@ -833,8 +855,88 @@ function MonthView({ start, only, onOpen }: { start: string; only: { label: stri
   );
 }
 
+/** Remplacement d'urgence : qui peut prendre cet horaire (et pourquoi les autres ne peuvent pas) ; prévenir, ou mettre quelqu'un à sa place. */
+function Replace({ shiftId, close, done }: { shiftId: string; close: () => void; done: (msg: string) => Promise<void> }) {
+  const [r, setR] = useState<any>(null);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [note, setNote] = useState('');
+  const [others, setOthers] = useState(false);
+  const [sent, setSent] = useState('');
+  const a = useAction();
+  const load = useCallback(async () => setR(await api(`/api/manager?view=replace&shiftId=${shiftId}`)), [shiftId]);
+  useEffect(() => { load().catch((e) => a.setErr(e.message)); }, [load]);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [close]);
+  const assign = (p: any) => a.run(async () => {
+    const x = await api('/api/manager', { action: 'replace-assign', shiftId, userId: p.id });
+    await done(`${x.name} remplace ${r.shift.name} ${x.when}. L’horaire est publié ; les deux sont prévenus.`);
+  });
+  const ask = () => a.run(async () => {
+    const x = await api('/api/manager', { action: 'replace-ask', shiftId, userIds: picked, note });
+    setSent(`${x.sent} personne${x.sent > 1 ? 's' : ''} prévenue${x.sent > 1 ? 's' : ''}. Vous voyez ici qui répond « Je peux venir » : choisissez, ou mettez quelqu’un directement.`);
+    setPicked([]); await load();
+  });
+  const Row = ({ p }: { p: any }) => (
+    <div className="row between" style={{ gap: 8, padding: '10px 0', borderTop: '1px solid var(--line)', flexWrap: 'nowrap', alignItems: 'flex-start' }}>
+      <label className="row" style={{ gap: 10, flexWrap: 'nowrap', alignItems: 'flex-start', opacity: p.ok ? 1 : 0.6 }}>
+        {p.ok && p.answer !== 'applied' ? <input type="checkbox" style={{ width: 20, height: 20, flexShrink: 0, marginTop: 2 }} checked={picked.includes(p.id)}
+          onChange={(e) => setPicked(e.target.checked ? [...picked, p.id] : picked.filter((x) => x !== p.id))} /> : <span style={{ width: 20, flexShrink: 0 }} />}
+        <span>
+          <b>{p.name}</b> <span className="mute small">· {p.poste || '—'}{p.extra ? ' · extra' : ''}{p.match === 'skill' ? ` · sait tenir « ${p.skill} »` : ''}</span>
+          <div className="small" style={{ color: p.answer === 'applied' ? 'var(--ok)' : p.ok ? 'var(--soft)' : 'var(--mute)' }}>
+            {p.answer === 'applied' ? 'A répondu : peut venir' : p.answer === 'withdrawn' ? 'Ne peut finalement pas' : p.ok ? (p.asked ? 'Prévenu, pas encore de réponse' : 'Libre ce jour-là, repos respecté') : p.why}
+          </div>
+          {p.warn && <div className="small" style={{ color: 'var(--warn)' }}>{p.warn}</div>}
+        </span>
+      </label>
+      {p.ok && <button type="button" className={p.answer === 'applied' ? 'btn gold small' : 'btn small'} disabled={a.busy} style={{ flexShrink: 0 }} onClick={() => assign(p)}>{p.answer === 'applied' ? 'Choisir' : 'Mettre à sa place'}</button>}
+    </div>
+  );
+  return (
+    <>
+      <button className="shade" aria-label="Fermer" onClick={close} />
+      <div className="sheet" role="dialog" aria-label="Trouver un remplaçant">
+        <div className="in stack" style={{ gap: 12 }}>
+          <div className="row between"><h2>Trouver un remplaçant</h2><button className="btn small" onClick={close}>Fermer</button></div>
+          {!r ? <p className="mute">{a.err || 'Recherche des personnes disponibles…'}</p> : (
+            <>
+              <div className="card line stack" style={{ gap: 4, padding: 12 }}>
+                <b>{r.shift.name} · {longDay(r.shift.day)}, {r.shift.start}–{r.shift.end}</b>
+                <span className="mute small">{r.shift.poste || 'Poste non indiqué'}{r.shift.removed ? ' · horaire retiré (absence)' : ''}. La personne choisie prend cet horaire, publié tout de suite ; {r.shift.name.split(' ')[0]} et elle sont prévenus.</span>
+              </div>
+              {sent && <div className="note" role="status">{sent}</div>}
+              <div className="stack" style={{ gap: 0 }}>
+                <div className="soft small">Même poste, puis celles qui savent le tenir (compétences), les plus disponibles d’abord :</div>
+                {r.eligible.length === 0 && <div className="mute small" style={{ paddingTop: 8 }}>Personne d’autre n’a ce poste. Ajoutez des compétences dans Équipe, ou regardez les autres personnes libres.</div>}
+                {r.eligible.map((p: any) => <Row key={p.id} p={p} />)}
+              </div>
+              {r.others.length > 0 && (
+                <div className="stack" style={{ gap: 0 }}>
+                  <button type="button" className="linkish small" style={{ alignSelf: 'flex-start' }} onClick={() => setOthers(!others)}>{others ? 'Masquer' : 'Voir'} les {r.others.length} autres personnes libres ce jour-là (autre poste)</button>
+                  {others && r.others.map((p: any) => <Row key={p.id} p={p} />)}
+                </div>
+              )}
+              {picked.length > 0 && (
+                <div className="card stack" style={{ gap: 8 }}>
+                  <input className="input" placeholder="Un mot (facultatif, ex. Nora est malade, merci !)" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} />
+                  <button type="button" className="btn gold" disabled={a.busy} onClick={ask}>Prévenir {picked.length > 1 ? `les ${picked.length} personnes cochées` : 'la personne cochée'}</button>
+                  <div className="mute small">Elles reçoivent « Remplacement urgent » sur leur téléphone et répondent dans leur appli.</div>
+                </div>
+              )}
+              <div className="err" role="alert">{a.err}</div>
+            </>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
 /** Missions d'extras : un horaire à pourvoir, envoyé aux personnes du poste libres ce jour-là ; on choisit parmi celles qui se proposent. */
-function MissionsCard({ list, presets, postes, reload, draft, clearDraft }: any) {
+function MissionsCard({ list, presets, postes, reload, draft, clearDraft, onReplace }: any) {
   const a = useAction();
   const [open, setOpen] = useState(false);
   const [f, setF] = useState({ day: today(), start: presets?.[0]?.start || '07:00', end: presets?.[0]?.end || '14:30', poste: postes[0] || '', places: 1, note: '', to: 'poste' });
@@ -858,14 +960,20 @@ function MissionsCard({ list, presets, postes, reload, draft, clearDraft }: any)
         const waiting = m.applicants.filter((x: any) => x.status === 'applied');
         const chosen = m.applicants.filter((x: any) => x.status === 'chosen');
         return (
-          <div key={m.id} className="card line stack" style={{ gap: 8, borderColor: m.status === 'open' ? 'var(--gold2)' : 'var(--line2)' }}>
+          <div key={m.id} className="card line stack" style={{ gap: 8, borderColor: m.urgent && m.status === 'open' ? 'var(--warn)' : m.status === 'open' ? 'var(--gold2)' : 'var(--line2)' }}>
             <div className="row between" style={{ gap: 8 }}>
-              <div><b>Mission {rangeText(m.day, m.day)}, {m.start}–{m.end}</b> <span className="mute small">· {m.poste === '*' ? 'toute l’équipe' : m.poste} · {chosen.length}/{m.places} pourvue{m.places > 1 ? 's' : ''}</span></div>
-              {m.status === 'open' && <button type="button" className="btn small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'mission-cancel', id: m.id }); await reload(); })}>Annuler la mission</button>}
+              {m.urgent
+                ? <div><b style={{ color: m.status === 'open' ? 'var(--warn)' : undefined }}>Remplacement{m.replaces ? ` de ${m.replaces}` : ''}</b> · {rangeText(m.day, m.day)}, {m.start}–{m.end} <span className="mute small">· {m.status === 'open' ? `${m.invited} personne${m.invited > 1 ? 's' : ''} prévenue${m.invited > 1 ? 's' : ''}` : 'pourvu'}</span></div>
+                : <div><b>Mission {rangeText(m.day, m.day)}, {m.start}–{m.end}</b> <span className="mute small">· {m.poste === '*' ? 'toute l’équipe' : m.poste} · {chosen.length}/{m.places} pourvue{m.places > 1 ? 's' : ''}</span></div>}
+              <div className="row" style={{ gap: 6 }}>
+                {m.urgent && m.status === 'open' && m.shiftId && <button type="button" className="btn gold small" onClick={() => onReplace?.(m.shiftId)}>Voir qui peut venir</button>}
+                {m.status === 'open' && <button type="button" className="btn small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'mission-cancel', id: m.id }); await reload(); })}>{m.urgent ? 'Annuler la demande' : 'Annuler la mission'}</button>}
+              </div>
             </div>
             {m.note && <div className="soft small">« {m.note} »</div>}
             {chosen.length > 0 && <div className="small" style={{ color: 'var(--ok)' }}>Choisi : {chosen.map((x: any) => x.name).join(', ')}</div>}
-            {m.status === 'open' && (waiting.length ? (
+            {m.urgent && m.status === 'open' && <div className="small" style={{ color: waiting.length ? 'var(--ok)' : 'var(--mute)' }}>{waiting.length ? `Peut venir : ${waiting.map((x: any) => x.name).join(', ')}. Touchez « Voir qui peut venir » pour choisir.` : 'Personne n’a encore répondu.'}</div>}
+            {!m.urgent && m.status === 'open' && (waiting.length ? (
               <>
                 <div className="small soft">Disponibles :</div>
                 {waiting.map((x: any) => (
@@ -924,7 +1032,7 @@ function AutoPlan({ start, close, done }: { start: string; close: () => void; do
       <div className="sheet" role="dialog" aria-label="Compléter automatiquement">
         <div className="in stack" style={{ gap: 12 }}>
           <div className="row between"><h2>Compléter automatiquement</h2><button className="btn small" onClick={close}>Fermer</button></div>
-          <div className="soft small">D’après les manques calculés dans Effectif (chambres, couverts, minimums). Relève choisit les personnes du poste libres, reposées (11 h entre deux services), disponibles, avec au moins un jour de repos dans la semaine, sans dépasser leurs heures de contrat ; celles qui ont le moins d’heures d’abord. Rien n’est publié.</div>
+          <div className="soft small">D’après les manques calculés dans Effectif (chambres, couverts, minimums). Relève choisit les personnes du poste (puis celles qui savent le tenir) libres, reposées (11 h entre deux services), disponibles, avec au moins un jour de repos dans la semaine, sans dépasser leurs heures de contrat ; celles qui ont le moins d’heures d’abord. Chaque choix dit pourquoi. Rien n’est publié.</div>
           {!r ? <p className="mute">{a.err || 'Calcul en cours…'}</p> : (
             <>
               {!r.proposals.length && !r.missing.length && <div className="note">Rien à compléter : aucun manque cette semaine d’après Effectif. Réglez d’abord vos minimums, chambres ou couverts dans Effectif.</div>}
@@ -932,15 +1040,28 @@ function AutoPlan({ start, close, done }: { start: string; close: () => void; do
                 <div className="stack" style={{ gap: 8 }}>
                   <b>{r.proposals.length} horaire{r.proposals.length > 1 ? 's' : ''} proposé{r.proposals.length > 1 ? 's' : ''}</b>
                   {byDay(r.proposals).map((g) => (
-                    <div key={g.day} className="small"><b>{shortDay(g.day)}</b> · {g.items.map((x: any) => `${x.name.split(' ')[0]} ${x.start}–${x.end} (${x.service.toLowerCase()}, ${x.poste})`).join(' · ')}</div>
+                    <div key={g.day} className="stack small" style={{ gap: 4 }}>
+                      <b>{longDay(g.day)}</b>
+                      {g.items.map((x: any, i: number) => (
+                        <div key={i} style={{ paddingLeft: 10, borderLeft: '2px solid var(--line2)' }}>
+                          <b>{x.name}</b> · {x.start}–{x.end} ({x.service.toLowerCase()}, {x.poste})
+                          {x.why && <div className="mute">Pourquoi : {x.why}.</div>}
+                        </div>
+                      ))}
+                    </div>
                   ))}
                 </div>
               )}
               {r.missing.length > 0 && (
                 <div className="stack" style={{ gap: 6 }}>
                   <b style={{ color: 'var(--warn)' }}>Sans solution</b>
-                  {r.missing.map((x: any, i: number) => <div key={i} className="small">{shortDay(x.day)} · {x.service} · {x.poste} : il en manque encore {x.gap}</div>)}
-                  <div className="mute small">Personne du poste n’est libre dans ses heures : publiez une mission d’extra, ou ajoutez quelqu’un à la main (en heures sup).</div>
+                  {r.missing.map((x: any, i: number) => (
+                    <div key={i} className="small" style={{ paddingLeft: 10, borderLeft: '2px solid var(--warn)' }}>
+                      <b>{shortDay(x.day)} · {x.service} · {x.poste} : il en manque encore {x.gap}</b>{x.need ? <span className="mute"> (besoin : {x.need})</span> : null}
+                      {x.why && <div className="mute">Pourquoi : {x.why}</div>}
+                    </div>
+                  ))}
+                  <div className="mute small">Publiez une mission d’extra, ajoutez des compétences dans Équipe, ou ajoutez quelqu’un à la main (en heures sup).</div>
                 </div>
               )}
               <div className="row" style={{ gap: 8 }}>

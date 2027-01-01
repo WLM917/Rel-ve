@@ -18,6 +18,8 @@ Vous préférez Supabase ? Mettez sa chaîne de connexion (mode « Transaction p
 
 Aucune autre clé n'est nécessaire : la clé des sessions et les clés des notifications sont créées au premier lancement et gardées dans la base.
 
+Facultatif : `SUPPORT_ADMINS` (votre e-mail de connexion à Relève, plusieurs séparés par des virgules) ouvre la page `/support`, où arrivent les problèmes signalés depuis l'aide (`/aide`). Avec les notifications activées sur ce compte, vous êtes prévenu à chaque signalement.
+
 ## Notifications sur téléphone
 
 - **Android** : l'employé ouvre le site dans Chrome, onglet Profil → **Activer les notifications**.

@@ -10,17 +10,30 @@ const go = (role: string) => { window.location.href = role === 'manager' ? '/ges
 export function LoginForm() {
   const [identifier, setId] = useState('');
   const [password, setPw] = useState('');
+  // Double authentification : le code à 6 chiffres est demandé après le mot de passe.
+  const [code, setCode] = useState<string | null>(null);
   const a = useAction();
   return (
-    <form className="stack" onSubmit={(e) => { e.preventDefault(); a.run(async () => go((await api('/api/auth', { action: 'login', identifier, password })).role)); }}>
+    <form className="stack" onSubmit={(e) => { e.preventDefault(); a.run(async () => {
+      const r = await api('/api/auth', { action: 'login', identifier, password, code: code || '' });
+      if (r.code) { setCode(''); return; }
+      go(r.role);
+    }); }}>
       <label className="field" htmlFor="li-id">Téléphone ou e-mail
         <input id="li-id" className="input" autoComplete="username" value={identifier} onChange={(e) => setId(e.target.value)} required />
       </label>
       <label className="field" htmlFor="li-pw">Mot de passe
         <input id="li-pw" className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPw(e.target.value)} required />
       </label>
+      {code !== null && (
+        <label className="field" htmlFor="li-code">Code de votre application d’authentification (6 chiffres)
+          <input id="li-code" className="input" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={7} value={code}
+            onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, ''))} required style={{ letterSpacing: 4, fontSize: 22 }} />
+          <span className="mute small" style={{ fontWeight: 400 }}>Ouvrez l’application (Google Authenticator, Microsoft Authenticator…) et tapez le code « Relève ». Téléphone perdu : demandez à la direction de désactiver la double authentification de votre compte.</span>
+        </label>
+      )}
       <div className="err" role="alert">{a.err}</div>
-      <button className="btn gold block" disabled={a.busy}>{a.busy ? 'Connexion…' : 'Se connecter'}</button>
+      <button className="btn gold block" disabled={a.busy}>{a.busy ? 'Connexion…' : code !== null ? 'Valider le code' : 'Se connecter'}</button>
       <p className="mute small" style={{ margin: 0 }}>Employé et mot de passe oublié ? Demandez à votre responsable un nouveau lien d'accès.</p>
     </form>
   );
@@ -69,7 +82,7 @@ export function SignupForm() {
   );
 }
 
-export function InviteForm({ token }: { token: string }) {
+export function InviteForm({ token, manager }: { token: string; manager?: boolean }) {
   const [identifier, setId] = useState('');
   const [password, setPw] = useState('');
   const a = useAction();
@@ -82,7 +95,7 @@ export function InviteForm({ token }: { token: string }) {
         <input id="iv-pw" className="input" type="password" autoComplete="new-password" minLength={8} value={password} onChange={(e) => setPw(e.target.value)} required />
       </label>
       <div className="err" role="alert">{a.err}</div>
-      <button className="btn gold block" disabled={a.busy}>{a.busy ? 'Un instant…' : 'Voir mon planning'}</button>
+      <button className="btn gold block" disabled={a.busy}>{a.busy ? 'Un instant…' : manager ? 'Ouvrir mon espace' : 'Voir mon planning'}</button>
     </form>
   );
 }

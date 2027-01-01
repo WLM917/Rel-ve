@@ -18,6 +18,10 @@ type Cfg = {
   askAbsence?: { who: string; code: string; from: number; days: number; note: string };
   lastWeek: Record<string, string>; seen: string[]; leads: Record<string, string[]>; cost: Record<string, number>;
   partTime: Record<string, number>; minor?: string; ca: number[]; ratio: number;
+  // Compétences : d'autres postes que la personne sait tenir.
+  skills?: Record<string, string[]>;
+  // Un second établissement du même groupe, pour comparer (Pilotage) : [nom, poste, semaine type, coût horaire].
+  sister?: { org: string; city: string; team: [string, string, string, number][]; ca: number[]; rooms?: number[][] };
   occupancy: (c: any, org: string, mon: string) => Promise<void>;
   unpublished: { who: string; day: number; to: [string, string, string] } | null;
   messages: (say: Say, x: Ctx) => Promise<void>;
@@ -53,6 +57,13 @@ const HOTEL: Cfg = {
   leads: { 'Awa Diallo': ['Étages'] },
   cost: { 'Inès Morel': 17.5, 'Chloé Martin': 16.8, 'Mehdi Saïdi': 17.9, 'Hugo Perrin': 18.4, 'Samir Belaïd': 18.6, 'Awa Diallo': 21, 'Léa Fontaine': 16.2, 'Fatou Camara': 24, 'Nora Petit': 16.2, 'Thomas Girard': 28.5 },
   partTime: { 'Samir Belaïd': 15 },
+  skills: { 'Léa Fontaine': ['Réception'], 'Mehdi Saïdi': ['Étages'] },
+  sister: {
+    org: 'Hôtel Sérénade Opéra', city: 'Paris',
+    team: [['Lina Barbier', 'Réception', 'MMRRMMS', 17.4], ['Omar Haddou', 'Réception', 'SSMMRRM', 17.9], ['Rose Lambert', 'Réception', 'NNRRNNN', 18.6],
+      ['Maria Costa', 'Étages', 'MMMRRMM', 16.3], ['Aïcha Keita', 'Étages', 'RMMMMRM', 16.3], ['Sofia Nunes', 'Étages', 'MRRMMMM', 16.5]],
+    ca: [1300, 1250, 1400, 1380, 1900, 2300, 1700], rooms: [[6, 10], [5, 11], [7, 9], [6, 12], [14, 12], [16, 14], [10, 6]],
+  },
   ca: [1650, 1480, 1720, 1560, 2350, 2900, 2100], ratio: 30,
   occupancy: async (c, org, mon) => {
     const OCC = [[8, 14], [6, 16], [9, 12], [7, 15], [18, 16], [22, 20], [13, 8]];
@@ -111,6 +122,13 @@ const RESTAURANT: Cfg = {
     'Yanis Haddad': 16.4, 'Kévin Moreau': 16.4, 'Chloé Martin': 16.9, 'Thomas Girard': 19.5, 'Mamadou Sy': 18, 'Amine Bensaïd': 18.2, 'Léo Petit': 9.8, 'Ibrahim Koné': 15.9, 'Kofi Mensah': 15.9,
   },
   partTime: { 'Chloé Martin': 21, 'Léo Petit': 20, 'Kofi Mensah': 16 },
+  skills: { 'Kévin Moreau': ['Serveur', 'Bar'], 'Yanis Haddad': ['Serveur'], 'Amine Bensaïd': ['Plongeur'] },
+  sister: {
+    org: 'Café Sérénade', city: 'Paris',
+    team: [['Elsa Garnier', 'Manager', 'CCRRCCM', 21.5], ['Bilal Cherif', 'Serveur', 'MMCRRCS', 16.9], ['Jade Fabre', 'Serveur', 'RRSSCMC', 16.9],
+      ['Paolo Ricci', 'Cuisinier', 'CCRRCCS', 18.1], ['Moussa Diop', 'Plongeur', 'SSRRCSS', 15.8]],
+    ca: [1800, 1700, 2100, 2300, 3400, 4100, 2600],
+  },
   minor: 'Léo Petit',
   ca: [2900, 2800, 3300, 3500, 5600, 7400, 5200], ratio: 32,
   // Les couverts réservés (midi, soir) et les paliers de la brasserie. Jeudi soir, 130 couverts : il faudrait 2 serveurs, 1 est prévu.
@@ -177,6 +195,7 @@ export async function createDemo(kind: DemoKind = 'hotel') {
     for (const [name, h] of Object.entries(cfg.partTime)) await c.query('update users set weekly_hours = $1 where id = $2', [h, ids[name]]);
     for (const [name, postes] of Object.entries(cfg.leads)) await c.query('update users set is_lead = true, lead_postes = $1 where id = $2', [postes, ids[name]]);
     if (cfg.minor) await c.query('update users set minor = true where id = $1', [ids[cfg.minor]]);
+    for (const [name, list] of Object.entries(cfg.skills || {})) await c.query('update users set skills = $1 where id = $2', [list, ids[name]]);
     // Coûts horaires chargés (inventés) et chiffre d'affaires, pour l'écran Pilotage.
     for (const [name, k] of Object.entries(cfg.cost)) await c.query('update users set hourly_cost = $1 where id = $2', [k, ids[name]]);
     await c.query('update orgs set ratio_target = $1 where id = $2', [cfg.ratio, org]);
@@ -224,7 +243,7 @@ export async function createDemo(kind: DemoKind = 'hotel') {
     await cfg.occupancy(c, org, mon);
 
     // Les pointages déjà passés (à quelques minutes près), avec une pause de 30 minutes dans les services de 6 h ou plus.
-    await c.query(`
+    const clocks = (orgId: string) => c.query(`
       with s as (
         select user_id,
                ((day::text || ' ' || p_start)::timestamp at time zone 'Europe/Paris') + make_interval(mins => floor(random() * 5)::int) as t0,
@@ -236,7 +255,8 @@ export async function createDemo(kind: DemoKind = 'hotel') {
       select $1, s.user_id, k.kind, k.at from s, lateral (values
         ('start', s.t0), ('pause_start', s.t0 + interval '3 hours'), ('pause_end', s.t0 + interval '3 hours 30 minutes'), ('end', s.t3)
       ) as k(kind, at)
-      where k.at < now() and s.t0 > now() - interval '16 days' and (k.kind not like 'pause%' or s.t3 - s.t0 >= interval '6 hours')`, [org]);
+      where k.at < now() and s.t0 > now() - interval '16 days' and (k.kind not like 'pause%' or s.t3 - s.t0 >= interval '6 hours')`, [orgId]);
+    await clocks(org);
 
     // Le dossier d'embauche : dates d'embauche, DPAE faites, un nouveau à déclarer, un contrat à signer.
     await c.query("update users set created_at = now() - interval '30 days' where org_id = $1", [org]);
@@ -296,6 +316,76 @@ export async function createDemo(kind: DemoKind = 'hotel') {
       if (noEnd) await c.query(`delete from clock_events where user_id = $1 and kind = 'end' and (at at time zone 'Europe/Paris')::date between $2::date and $2::date + 1
                                   and at < now() - interval '16 hours'`, [noEnd.user_id, noEnd.day]);
       if (none) await c.query(`delete from clock_events where user_id = $1 and (at at time zone 'Europe/Paris')::date = $2`, [none.user_id, none.day]);
+    }
+
+    // Une absence de dernière minute (arrêt maladie) sur un horaire à venir de la semaine : son horaire publié est retiré,
+    // à remplacer. On choisit un horaire pour lequel au moins un collègue peut vraiment venir (libre, repos de 11 h, disponible).
+    {
+      const busy = (await c.query<{ id: string }>('select from_user as id from shift_swaps where org_id = $1 union select to_user from shift_swaps where org_id = $1', [org])).rows.map((r) => r.id);
+      const rows = (await c.query<any>(
+        `select s.id, s.user_id, s.day::text as day, s.p_start, s.p_end, u.poste, u.name, u.is_lead, u.contract, u.hire_date::text as hire
+           from shifts s join users u on u.id = s.user_id where s.org_id = $1 and s.p_on and s.d_on and s.day between $2 and $3`, [org, addDays(mon, -1), addDays(mon, 7)])).rows;
+      const people = (await c.query<any>(`select id, poste, skills, contract, hire_date::text as hire from users where org_id = $1 and role = 'employee' and active`, [org])).rows;
+      const un = (await c.query<any>('select user_id, weekday, day::text as day from unavailability where org_id = $1', [org])).rows;
+      const mn = (x: string) => +x.slice(0, 2) * 60 + +x.slice(3);
+      const span = (x: any) => { const a = mn(x.p_start); let b = mn(x.p_end); if (b <= a) b += 1440; return [a, b]; };
+      const wd = (d: string) => (new Date(d + 'T12:00:00Z').getUTCDay() + 6) % 7;
+      const valid = (p: any, sh: any) => {
+        if (p.id === sh.user_id || p.contract === 'interim' || (p.hire && p.hire > sh.day)) return false;
+        if (!(p.poste === sh.poste || (p.skills || []).includes(sh.poste))) return false;
+        if (un.some((x) => x.user_id === p.id && (x.day === sh.day || x.weekday === wd(sh.day)))) return false;
+        const mine = rows.filter((r) => r.user_id === p.id);
+        if (mine.some((r) => r.day === sh.day)) return false;
+        const [s0, s1] = span(sh);
+        if (mine.some((r) => r.day === addDays(sh.day, -1) && s0 + 1440 - span(r)[1] < 660)) return false;
+        return !mine.some((r) => r.day === addDays(sh.day, 1) && span(r)[0] + 1440 - s1 < 660);
+      };
+      const cands = rows.filter((r) => r.day > t0 && r.day <= addDays(mon, 6) && r.contract !== 'interim' && !r.is_lead && !busy.includes(r.user_id)
+        && !r.name.startsWith('Inès') && (!r.hire || r.hire <= r.day)).sort((a, b) => a.day.localeCompare(b.day) || a.p_start.localeCompare(b.p_start));
+      let sick: any = null, free: string[] = [];
+      for (const sh of cands) {
+        const f = people.filter((p) => valid(p, sh)).sort((a, b) => Number(b.poste === sh.poste) - Number(a.poste === sh.poste));
+        if (f.length) { sick = sh; free = f.slice(0, 2).map((p) => p.id); break; }
+      }
+      if (sick) {
+        await c.query('update shifts set d_on = false where id = $1', [sick.id]);
+        await c.query(`insert into absences(org_id, user_id, day, code) values ($1, $2, $3, 'AM') on conflict (user_id, day) do update set code = 'AM'`, [org, sick.user_id, sick.day]);
+        // Le responsable a déjà prévenu des collègues ; l'une a répondu qu'elle peut venir : il reste à la choisir.
+        const m = (await c.query(`insert into missions(org_id, day, t_start, t_end, poste, places, note, created_by, urgent, replaces_shift, replaces_user, invited, created_at)
+                                  values ($1, $2, $3, $4, $5, 1, 'Arrêt maladie, merci !', $6, true, $7, $8, $9, now() - interval '40 minutes') returning id`,
+          [org, sick.day, sick.p_start, sick.p_end, sick.poste, manager, sick.id, sick.user_id, free])).rows[0].id;
+        await c.query(`insert into mission_applicants(mission_id, user_id, status, created_at) values ($1, $2, 'applied', now() - interval '25 minutes')`, [m, free[0]]);
+      }
+    }
+
+    // Un second établissement du groupe, pour comparer les deux dans Pilotage et passer de l'un à l'autre.
+    if (cfg.sister) {
+      const x = cfg.sister;
+      const org2 = (await c.query(`insert into orgs(name, kind, city, kiosk_token, presets, is_demo, legal) values ($1, $2, $3, $4, $5, true, $6) returning id`,
+        [x.org, cfg.kind, x.city, newToken(18), JSON.stringify(kind === 'hotel' ? DEFAULT_PRESETS : [MIDI, SOIR].map(([label, start, end]) => ({ label, start, end }))), legal])).rows[0].id;
+      if (cfg.services) await c.query('update orgs set services = $1 where id = $2', [JSON.stringify(cfg.services), org2]);
+      await c.query('insert into org_access(user_id, org_id) values ($1, $2), ($1, $3) on conflict do nothing', [manager, org, org2]);
+      const u2: string[] = [], d2: string[] = [], s2: string[] = [], e2: string[] = [], l2: string[] = [];
+      let k = 0;
+      for (const [name, poste, pat, cost] of x.team) {
+        const id = (await c.query(`insert into users(org_id, role, name, poste, weekly_hours, badge_pin, invite_token, hourly_cost, hire_date, counter_from, created_at)
+                                   values ($1, 'employee', $2, $3, 35, $4, $5, $6, $7, $8, now() - interval '30 days') returning id`,
+          [org2, name, poste, String(1000 + (k++) * 1379).slice(-4), newToken(), cost, addDays(t0, -200 - k * 31), prev])).rows[0].id;
+        for (const week of [prev, mon]) [...pat].forEach((ch, i) => {
+          for (const [label, start, end] of shiftsOf(cfg, ch)) { u2.push(id); d2.push(addDays(week, i)); s2.push(start); e2.push(end); l2.push(label); }
+        });
+      }
+      await c.query(
+        `insert into shifts(org_id, user_id, day, d_on, d_start, d_end, d_label, p_on, p_start, p_end, p_label)
+         select $1, x.u, x.d, true, x.s, x.e, x.l, true, x.s, x.e, x.l
+           from unnest($2::uuid[], $3::date[], $4::text[], $5::text[], $6::text[]) as x(u, d, s, e, l)`, [org2, u2, d2, s2, e2, l2]);
+      for (const week of [prev, mon]) for (let i = 0; i < 7; i++) {
+        const day = addDays(week, i);
+        await c.query('insert into revenue(org_id, day, forecast, actual) values ($1, $2, $3, $4)', [org2, day, x.ca[i], day < t0 ? Math.round(x.ca[i] * (0.92 + ((i * 29) % 16) / 100)) : null]);
+        if (x.rooms) await c.query('insert into occupancy(org_id, day, departs, recouches) values ($1, $2, $3, $4)', [org2, day, x.rooms[i][0], x.rooms[i][1]]);
+      }
+      await c.query('update orgs set ratio_target = $1 where id = $2', [cfg.ratio, org2]);
+      await clocks(org2);
     }
 
     if (cfg.askAbsence) {

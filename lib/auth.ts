@@ -2,6 +2,7 @@ import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from 
 import { cookies, headers } from 'next/headers';
 import { getSetting, one, q } from './db';
 import { today } from './util';
+import { asAccess, type Access } from './access';
 
 const COOKIE = 'releve_s';
 const DAYS = 180;
@@ -43,8 +44,11 @@ export type User = {
   id: string; org_id: string; role: 'manager' | 'employee'; name: string; poste: string;
   contract: 'salarie' | 'interim'; mission_start: string | null; mission_end: string | null;
   weekly_hours: string; badge_pin: string | null; org_name: string; org_kind: string; is_demo: boolean; created_at: string; expired?: boolean;
-  is_lead: boolean; lead_postes: string[];
+  is_lead: boolean; lead_postes: string[]; access: string | null; skills: string[]; totp_on: boolean;
 };
+
+/** L'accès d'un compte de direction (null pour un employé ou un manager d'équipe). */
+export const accessOf = (u: Pick<User, 'role' | 'access'>): Access | null => (u.role === 'manager' ? asAccess(u.access) : null);
 
 // Peut gérer une équipe : le responsable de l'établissement, ou un employé nommé manager (dont la mission n'est pas finie).
 export const isBoss = (u: Pick<User, 'role' | 'is_lead' | 'expired'>) => u.role === 'manager' || (u.is_lead && !u.expired);
@@ -62,7 +66,7 @@ export async function currentUser(): Promise<User | null> {
   if (!/^[0-9a-f-]{36}$/.test(id)) return null;
   const u = await one<User>(
     `select u.id, u.org_id, u.created_at, u.role, u.name, u.poste, u.contract, u.mission_start, u.mission_end, u.weekly_hours, u.badge_pin,
-            u.is_lead, u.lead_postes,
+            u.is_lead, u.lead_postes, u.access, u.skills, u.totp_on,
             o.name as org_name, o.kind as org_kind, o.is_demo
        from users u join orgs o on o.id = u.org_id where u.id = $1 and u.active`, [id]);
   if (!u) return null;
