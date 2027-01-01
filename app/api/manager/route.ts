@@ -405,6 +405,70 @@ function shortagesOf(st: Awaited<ReturnType<typeof staffingView>>) {
   })).filter((d) => d.items.length);
 }
 
+// Planning proposé : pour chaque manque (chambres, couverts, minimums), les personnes du poste libres, reposées,
+// disponibles et encore dans leurs heures de contrat, en commençant par celles qui en ont le moins. Rien n'est publié.
+async function autoPlan(c: Ctx, start: string) {
+  const { org, staffing } = await demandOf(c, start);
+  const end = addDays(start, 6);
+  const services: Service[] = staffing.services;
+  const people = (await activeEmployees(c.org, start, end)).filter((e: any) => sees(c, e) && Number(e.weekly_hours) > 0);
+  const plan = (await q<{ user_id: string; day: string; d_start: string; d_end: string }>(
+    'select user_id, day, d_start, d_end from shifts where org_id = $1 and day between $2 and $3 and d_on', [c.org, addDays(start, -1), addDays(end, 1)]));
+  const hist = await q<{ d_start: string; d_end: string; poste: string }>(
+    `select s.d_start, s.d_end, u.poste from shifts s join users u on u.id = s.user_id where s.org_id = $1 and s.day between $2 and $3 and s.d_on`, [c.org, addDays(start, -28), end]);
+  const absent = new Set((await q<{ user_id: string; day: string }>('select user_id, day from absences where org_id = $1 and day between $2 and $3', [c.org, start, end])).map((r) => `${r.user_id}|${r.day}`));
+  const unavail = await unavailOf(c.org);
+  const presets: Preset[] = (await one<{ presets: Preset[] }>('select presets from orgs where id = $1', [c.org]))?.presets || [];
+  const span = (a: string, b: string) => { const x = toMin(a); let y = toMin(b); if (y <= x) y += 1440; return [x, y] as const; };
+  // L'horaire habituel de ce poste à ce service (les 4 dernières semaines), sinon un horaire type, sinon le début du service + 7 h 30.
+  const timesFor = (postes: string[], svc: Service): [string, string] => {
+    const freq = new Map<string, number>();
+    for (const h of hist) if (postes.some((p) => samePoste(p, h.poste || '')) && covers({ start: h.d_start, end: h.d_end }, svc, services)) freq.set(`${h.d_start}|${h.d_end}`, (freq.get(`${h.d_start}|${h.d_end}`) || 0) + 1);
+    const best = [...freq].sort((x, y) => y[1] - x[1])[0];
+    if (best) return best[0].split('|') as [string, string];
+    const p = presets.find((x) => covers({ start: x.start, end: x.end }, svc, services));
+    if (p) return [p.start, p.end];
+    const [a, b] = span(svc.start, svc.end);
+    const e = Math.min(b, a + 450) % 1440;
+    return [svc.start, `${String(Math.floor(e / 60)).padStart(2, '0')}:${String(e % 60).padStart(2, '0')}`];
+  };
+  const minutesOf = (id: string) => plan.filter((x) => x.user_id === id && x.day >= start && x.day <= end).reduce((t, x) => t + shiftMinutes(x.d_start, x.d_end), 0);
+  const contractOf = (e: any) => contractMinutes(Number(e.weekly_hours), start, e.contract === 'interim' ? e.mission_start : null, e.contract === 'interim' ? e.mission_end : null);
+  const okFor = (e: any, day: string, st: string, en: string) => {
+    if (e.hire_date && day < e.hire_date) return false;
+    if (e.contract === 'interim' && (day < e.mission_start || day > e.mission_end)) return false;
+    if (absent.has(`${e.id}|${day}`) || clashOf(unavail, e.id, day, st, en)) return false;
+    const [s0, s1] = span(st, en);
+    if (e.minor && (s1 > 22 * 60 || s0 < 6 * 60)) return false;
+    const mine = plan.filter((x) => x.user_id === e.id);
+    if (mine.some((x) => x.day === day)) return false;
+    const rest = e.minor ? 12 * 60 : 11 * 60;
+    if (mine.some((x) => x.day === addDays(day, -1) && s0 + 1440 - span(x.d_start, x.d_end)[1] < rest)) return false;
+    if (mine.some((x) => x.day === addDays(day, 1) && span(x.d_start, x.d_end)[0] + 1440 - s1 < rest)) return false;
+    if (new Set(mine.filter((x) => x.day >= start && x.day <= end).map((x) => x.day)).size >= 6) return false;
+    return minutesOf(e.id) + shiftMinutes(st, en) <= contractOf(e);
+  };
+  const proposals: { userId: string; name: string; poste: string; day: string; service: string; start: string; end: string; label: string }[] = [];
+  const missing: { day: string; service: string; poste: string; gap: number }[] = [];
+  for (const d of staffing.days) for (const v of d.services) for (const r of v.rows.filter((x: any) => x.gap > 0)) {
+    const svc = services.find((x) => x.id === v.id)!;
+    const [st, en] = timesFor(r.postes, svc);
+    let need = r.gap;
+    const cands = people.filter((e: any) => r.postes.some((p: string) => samePoste(p, e.poste || '')))
+      .sort((a: any, b: any) => (contractOf(b) - minutesOf(b.id)) - (contractOf(a) - minutesOf(a.id)));
+    for (const e of cands as any[]) {
+      if (!need) break;
+      if (!okFor(e, d.day, st, en)) continue;
+      plan.push({ user_id: e.id, day: d.day, d_start: st, d_end: en });
+      proposals.push({ userId: e.id, name: e.name, poste: r.poste, day: d.day, service: v.label, start: st, end: en, label: v.label });
+      need--;
+    }
+    if (need) missing.push({ day: d.day, service: v.label, poste: r.poste, gap: need });
+  }
+  void org;
+  return { proposals, missing };
+}
+
 async function effectifView(c: Ctx, start: string) {
   const { org, act, roomDays, coverInfo, staffing } = await demandOf(c, start);
   const base = { activity: act, start, label: weekLabel(start), staffing, shortages: shortagesOf(staffing) };
@@ -1242,8 +1306,10 @@ export const POST = guard(async (req) => {
       const ids = await orgIdsOf(c);
       if (ids.length >= 30) throw new UserError('30 établissements au plus pour un compte.');
       const id = await tx(async (k) => {
-        const o = await k.query(`insert into orgs(name, kind, city, search_key, kiosk_token, presets) values ($1, $2, $3, $4, $5, $6) returning id`,
-          [name, kind, city, orgSearchKey(name, city, kind), newToken(18), JSON.stringify(DEFAULT_PRESETS)]);
+        // Un établissement ajouté depuis la démo est effacé avec elle.
+        const o = await k.query(`insert into orgs(name, kind, city, search_key, kiosk_token, presets, is_demo)
+                                 select $1, $2, $3, $4, $5, $6, is_demo from orgs where id = $7 returning id`,
+          [name, kind, city, orgSearchKey(name, city, kind), newToken(18), JSON.stringify(DEFAULT_PRESETS), org]);
         await k.query(`insert into org_access(user_id, org_id) values ($1, $2), ($1, $3) on conflict do nothing`, [c.u.id, org, o.rows[0].id]);
         return o.rows[0].id as string;
       });
@@ -1259,6 +1325,20 @@ export const POST = guard(async (req) => {
       await q(`insert into org_access(user_id, org_id) values ($1, $2) on conflict do nothing`, [c.u.id, org]);
       await q('update users set org_id = $1 where id = $2', [target, c.u.id]);
       return ok();
+    }
+
+    case 'autoplan': {
+      // Compléter le planning de la semaine : aperçu d'abord ; « apply » ajoute les horaires proposés, à publier ensuite.
+      const start = startOf(b.start);
+      const res = await autoPlan(c, start);
+      if (!b.apply) return ok(res);
+      if (!res.proposals.length) return ok({ ...res, added: 0 });
+      await tx(async (k) => {
+        for (const x of res.proposals) await k.query('insert into shifts(org_id, user_id, day, d_start, d_end, d_label) values ($1, $2, $3, $4, $5, $6)', [org, x.userId, x.day, x.start, x.end, x.label]);
+      });
+      await audit(c, { type: 'autoplan', day: start, summary: `Planning complété automatiquement · ${res.proposals.length} horaires, semaine ${weekLabel(start)}`,
+        after: res.proposals.map((x) => `${shortDay(x.day)} ${x.name.split(' ')[0]} ${x.start}–${x.end}`).join(', ').slice(0, 1900) });
+      return ok({ ...res, added: res.proposals.length });
     }
 
     case 'mission-create': {

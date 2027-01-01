@@ -19,6 +19,7 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
   const [only, setOnly] = useState<{ label: string; postes: string[] } | null>(focus ? { label: focus.label, postes: focus.postes } : null);
   const focusBox = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<'week' | 'month'>('week');
+  const [auto, setAuto] = useState(false);
   // Une mission d'extra préparée depuis un manque (jour et poste déjà remplis).
   const [missionDraft, setMissionDraft] = useState<{ day: string; poste: string } | null>(null);
   // Glisser-déposer un horaire : appui long (doigt) ou clic-glisser (souris), puis « Déplacer » ou « Copier ».
@@ -127,6 +128,7 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
             setMsg(r.copied ? `${r.copied} horaires copiés sur la semaine suivante (à publier là-bas).` : 'Rien à copier : la semaine suivante est déjà remplie.');
           })}>Copier sur la semaine suivante</button>
           {d.canImport && <button className="btn" onClick={() => setImporting(true)}>Importer un planning</button>}
+          <button className="btn" disabled={a.busy} onClick={() => setAuto(true)}>Compléter automatiquement</button>
         </div>
         {d.seen.total > 0 && (
           <div className="row" style={{ gap: 12 }}>
@@ -232,6 +234,7 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
       )}
       <div className="mute small">Les cases entourées en orange ne sont pas encore publiées : vos employés voient l'ancienne version jusqu'à ce que vous cliquiez sur « Publier ». Pour déplacer ou copier un horaire, appuyez longuement dessus (ou cliquez-glissez) et déposez-le dans une autre case.</div>
       </>}
+      {auto && <AutoPlan start={start} close={() => setAuto(false)} done={async (n: number) => { setAuto(false); setMsg(`${n} horaire${n > 1 ? 's' : ''} ajouté${n > 1 ? 's' : ''} (entouré${n > 1 ? 's' : ''} en orange) : vérifiez-les, puis publiez.`); await load(); }} />}
       {drag && <div className="drag-ghost" style={{ left: drag.x + 10, top: drag.y + 10 }}>{drag.label}</div>}
       {drop && (() => {
         const to = d.employees.find((e: any) => e.id === drop.userId), from = d.employees.find((e: any) => e.id === drop.from);
@@ -906,5 +909,49 @@ function MissionsCard({ list, presets, postes, reload, draft, clearDraft }: any)
       )}
       <div className="err" role="alert">{a.err}</div>
     </div>
+  );
+}
+
+/** Compléter automatiquement : Relève propose des horaires pour les manques de la semaine ; on vérifie, puis on les ajoute (à publier). */
+function AutoPlan({ start, close, done }: { start: string; close: () => void; done: (n: number) => void }) {
+  const [r, setR] = useState<any>(null);
+  const a = useAction();
+  useEffect(() => { api('/api/manager', { action: 'autoplan', start }).then(setR).catch((e) => a.setErr(e.message)); }, [start]);
+  const byDay = (list: any[]) => [...new Set(list.map((x) => x.day))].sort().map((day) => ({ day, items: list.filter((x) => x.day === day) }));
+  return (
+    <>
+      <button className="shade" aria-label="Fermer" onClick={close} />
+      <div className="sheet" role="dialog" aria-label="Compléter automatiquement">
+        <div className="in stack" style={{ gap: 12 }}>
+          <div className="row between"><h2>Compléter automatiquement</h2><button className="btn small" onClick={close}>Fermer</button></div>
+          <div className="soft small">D’après les manques calculés dans Effectif (chambres, couverts, minimums). Relève choisit les personnes du poste libres, reposées (11 h entre deux services), disponibles, avec au moins un jour de repos dans la semaine, sans dépasser leurs heures de contrat ; celles qui ont le moins d’heures d’abord. Rien n’est publié.</div>
+          {!r ? <p className="mute">{a.err || 'Calcul en cours…'}</p> : (
+            <>
+              {!r.proposals.length && !r.missing.length && <div className="note">Rien à compléter : aucun manque cette semaine d’après Effectif. Réglez d’abord vos minimums, chambres ou couverts dans Effectif.</div>}
+              {r.proposals.length > 0 && (
+                <div className="stack" style={{ gap: 8 }}>
+                  <b>{r.proposals.length} horaire{r.proposals.length > 1 ? 's' : ''} proposé{r.proposals.length > 1 ? 's' : ''}</b>
+                  {byDay(r.proposals).map((g) => (
+                    <div key={g.day} className="small"><b>{shortDay(g.day)}</b> · {g.items.map((x: any) => `${x.name.split(' ')[0]} ${x.start}–${x.end} (${x.service.toLowerCase()}, ${x.poste})`).join(' · ')}</div>
+                  ))}
+                </div>
+              )}
+              {r.missing.length > 0 && (
+                <div className="stack" style={{ gap: 6 }}>
+                  <b style={{ color: 'var(--warn)' }}>Sans solution</b>
+                  {r.missing.map((x: any, i: number) => <div key={i} className="small">{shortDay(x.day)} · {x.service} · {x.poste} : il en manque encore {x.gap}</div>)}
+                  <div className="mute small">Personne du poste n’est libre dans ses heures : publiez une mission d’extra, ou ajoutez quelqu’un à la main (en heures sup).</div>
+                </div>
+              )}
+              <div className="row" style={{ gap: 8 }}>
+                {r.proposals.length > 0 && <button type="button" className="btn gold" disabled={a.busy} onClick={() => a.run(async () => { const x = await api('/api/manager', { action: 'autoplan', start, apply: true }); done(x.added); })}>Ajouter ces {r.proposals.length} horaires</button>}
+                <button type="button" className="btn" onClick={close}>Annuler</button>
+              </div>
+              <div className="err" role="alert">{a.err}</div>
+            </>
+          )}
+        </div>
+      </div>
+    </>
   );
 }

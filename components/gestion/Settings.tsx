@@ -15,8 +15,8 @@ export function Settings() {
   if (!org) return <p className="mute">{a.err || 'Chargement…'}</p>;
   return (
     <div className="stack" style={{ gap: 18 }}>
-      <Establishments />
       <SettingsForm key={org.kiosk_token + org.name} org={org} origin={origin} reload={load} />
+      <Establishments />
       <LegalForm org={org} />
       <Subscription org={org} people={people} />
       <div><button className="btn" onClick={logout}>Se déconnecter</button></div>
