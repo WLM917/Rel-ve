@@ -196,6 +196,12 @@ export async function createDemo(kind: DemoKind = 'hotel') {
     for (const [name, postes] of Object.entries(cfg.leads)) await c.query('update users set is_lead = true, lead_postes = $1 where id = $2', [postes, ids[name]]);
     if (cfg.minor) await c.query('update users set minor = true where id = $1', [ids[cfg.minor]]);
     for (const [name, list] of Object.entries(cfg.skills || {})) await c.query('update users set skills = $1 where id = $2', [list, ids[name]]);
+    // Paie : des matricules et des codes Silae inventés (dans un vrai dossier, le gestionnaire de paie donne les siens).
+    let mat = 0;
+    for (const [name] of cfg.team) await c.query('update users set payroll_id = $1 where id = $2', [String(++mat * 7).padStart(5, '0'), ids[name]]);
+    await c.query(`update orgs set payroll = $2 where id = $1`, [org, JSON.stringify({ silae: {
+      hs: { over10: 'HS10', over20: 'HS20', over50: 'HS50', complementary: 'HC10', night: 'HNUIT', holiday: 'HFERIE' },
+      ev: { days: 'NbRepas' }, abs: { CP: '300', RTT: '310', AM: '500', CSS: '610', FORMATION: '700' }, decimal: '.' } })]);
     // Coûts horaires chargés (inventés) et chiffre d'affaires, pour l'écran Pilotage.
     for (const [name, k] of Object.entries(cfg.cost)) await c.query('update users set hourly_cost = $1 where id = $2', [k, ids[name]]);
     await c.query('update orgs set ratio_target = $1 where id = $2', [cfg.ratio, org]);

@@ -163,7 +163,7 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
   if (edit) {
     return (
       <PersonForm ctx={ctx} title={`Modifier ${p.name}`} onCancel={() => setEdit(false)}
-        initial={{ name: p.name, poste: p.poste, contract: p.contract, missionStart: p.mission_start || today(), missionEnd: p.mission_end || '', weeklyHours: Number(p.weekly_hours), lead: !!p.is_lead, leadPostes: p.lead_postes || [], hourlyCost: p.hourly_cost == null ? '' : String(p.hourly_cost).replace('.', ','), minor: !!p.minor, hireDate: p.hire_date || '', skills: p.skills || [] }}
+        initial={{ name: p.name, poste: p.poste, contract: p.contract, missionStart: p.mission_start || today(), missionEnd: p.mission_end || '', weeklyHours: Number(p.weekly_hours), lead: !!p.is_lead, leadPostes: p.lead_postes || [], hourlyCost: p.hourly_cost == null ? '' : String(p.hourly_cost).replace('.', ','), minor: !!p.minor, hireDate: p.hire_date || '', skills: p.skills || [], payrollId: p.payroll_id || '' }}
         onSave={async (f: any) => { await api('/api/manager', { action: 'employee-update', id: p.id, ...f }); setEdit(false); await reload(); }} />
     );
   }
@@ -455,6 +455,12 @@ function PersonForm({ ctx, initial, title, onSave, onCancel }: any) {
         </div>
         <span className="mute small" style={{ fontWeight: 400 }}>Les autres postes que la personne sait tenir. Le planning automatique, les missions, les échanges et les remplacements en tiennent compte.</span>
       </div>
+      {showCost && (
+        <label className="field" htmlFor={id('mat')}>Matricule de paie
+          <input id={id('mat')} className="input" value={f.payrollId ?? ''} onChange={set('payrollId')} maxLength={30} placeholder="Le numéro de la personne dans le logiciel de paie" style={{ maxWidth: 280 }} />
+          <span className="mute small">Sert à l’export vers la paie (Silae). Tous les matricules se remplissent aussi d’un coup dans Heures → Export vers Silae.</span>
+        </label>
+      )}
       {showCost && (
         <label className="field" htmlFor={id('cost')}>Coût horaire chargé (€ / heure), visible seulement par la direction, la RH et la comptabilité
           <input id={id('cost')} className="input" inputMode="decimal" value={f.hourlyCost ?? ''} onChange={set('hourlyCost')} placeholder="Ex. 18,50" style={{ maxWidth: 200 }} />

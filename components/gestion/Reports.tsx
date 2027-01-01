@@ -239,6 +239,7 @@ export function MonthClose() {
               </>
             )}
             <a className="btn" href={`/api/manager/export?month=${month}`} download>Export paie de {d.label}</a>
+            <a className="btn" href={`/api/manager/export?month=${month}&format=silae`} download>Fichier Silae</a>
             {d.closed && d.canReopen && !reopen && <button type="button" className="btn" onClick={() => setReopen(true)}>Rouvrir le mois</button>}
           </div>
           {reopen && (

@@ -19,6 +19,7 @@ export function Settings() {
       <SettingsForm key={org.kiosk_token + org.name} org={org} origin={origin} reload={load} />
       <Establishments admin={me.admin !== false} />
       <Security me={me} reload={load} />
+      <ApiKeys />
       <LegalForm org={org} />
       <Subscription org={org} people={people} />
       <div><button className="btn" onClick={logout}>Se déconnecter</button></div>
@@ -132,6 +133,89 @@ function Security({ me, reload }: { me: any; reload: () => Promise<void> }) {
           </div>
         )}
       </div>
+      <div className="err" role="alert">{a.err}</div>
+    </div>
+  );
+}
+
+/** API et intégrations : les clés que les outils du groupe utilisent pour lire le planning ou envoyer l'activité. */
+function ApiKeys() {
+  const [d, setD] = useState<any>(null);
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState<{ name: string; scopes: string[]; orgIds: string[]; expires: string; password: string }>({ name: '', scopes: ['planning:read'], orgIds: [], expires: '365', password: '' });
+  const [fresh, setFresh] = useState<{ key: string; name: string } | null>(null);
+  const [confirm, setConfirm] = useState('');
+  const a = useAction();
+  const load = useCallback(async () => setD(await api('/api/manager?view=api-keys')), []);
+  useEffect(() => { load().catch((e) => a.setErr(e.message)); }, [load]);
+  const when = (x: string) => new Date(x).toLocaleString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  if (!d) return null;
+  const active = d.keys.filter((k: any) => !k.revoked_at);
+  return (
+    <div className="card stack" style={{ gap: 12 }}>
+      <div className="row between">
+        <h3>API et intégrations</h3>
+        <a className="btn small" href="/api-docs" target="_blank" rel="noreferrer">Documentation de l’API</a>
+      </div>
+      <div className="soft small">Pour que vos propres outils (logiciel de paie, tableau de bord du groupe, logiciel hôtelier…) lisent le planning et les heures, ou envoient l’activité (chambres à faire, couverts, chiffre d’affaires) sans que vous donniez vos accès. Chaque clé a des droits précis et se révoque à tout moment.</div>
+      {fresh && (
+        <div className="card line stack" style={{ gap: 8, borderColor: 'var(--gold)' }}>
+          <b>Clé « {fresh.name} » créée</b>
+          <div className="soft small">Copiez-la maintenant et donnez-la à la personne qui branche l’outil : elle ne sera plus jamais affichée. Ne l’envoyez pas par un canal public.</div>
+          <code style={{ wordBreak: 'break-all', background: '#0a0907', padding: 10, borderRadius: 10, border: '1px solid var(--line2)' }}>{fresh.key}</code>
+          <div className="row" style={{ gap: 8 }}><CopyButton text={fresh.key} label="Copier la clé" className="btn gold small" /><button type="button" className="btn small" onClick={() => setFresh(null)}>J’ai copié la clé</button></div>
+        </div>
+      )}
+      {active.length === 0 && !open && <div className="mute small">Aucune clé pour l’instant.</div>}
+      {d.keys.map((k: any) => (
+        <div key={k.id} className="card line stack" style={{ gap: 4, padding: 12, opacity: k.revoked_at || k.expired ? 0.6 : 1 }}>
+          <div className="row between" style={{ gap: 8 }}>
+            <span><b>{k.name}</b> <span className="mute small">· {k.prefix}…</span></span>
+            {k.revoked_at ? <span className="pill">Révoquée</span> : k.expired ? <span className="pill">Expirée</span> : confirm === k.id ? (
+              <span className="row" style={{ gap: 6 }}>
+                <button type="button" className="btn small danger" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'api-key-revoke', id: k.id }); setConfirm(''); await load(); })}>Révoquer</button>
+                <button type="button" className="btn small" onClick={() => setConfirm('')}>Annuler</button>
+              </span>
+            ) : <button type="button" className="btn small" onClick={() => setConfirm(k.id)}>Révoquer</button>}
+          </div>
+          <div className="small soft">{k.scopes.map((s: string) => d.scopes.find((x: any) => x.id === s)?.label || s).join(' · ')}</div>
+          <div className="mute small">{k.orgs.join(', ')} · créée le {when(k.created_at)}{k.by ? ` par ${k.by}` : ''}{k.expires_at && !k.revoked_at ? ` · ${k.expired ? 'a expiré' : 'expire'} le ${when(k.expires_at)}` : ''} · {k.last_used_at ? `dernier appel le ${when(k.last_used_at)} (${k.calls} en 24 h)` : 'jamais utilisée'}</div>
+        </div>
+      ))}
+      {!open ? <div><button type="button" className="btn small" onClick={() => { setOpen(true); setFresh(null); }}>Créer une clé d’API</button></div> : (
+        <div className="card stack" style={{ gap: 10 }}>
+          <b>Nouvelle clé</b>
+          <label className="field">Nom (à quoi elle sert)<input className="input" value={f.name} maxLength={60} placeholder="Ex. Tableau de bord du groupe" onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+          <div className="field">Droits
+            <div className="stack" style={{ gap: 6 }}>
+              {d.scopes.map((x: any) => (
+                <label key={x.id} className="row" style={{ gap: 10, flexWrap: 'nowrap', fontWeight: 400 }}>
+                  <input type="checkbox" style={{ width: 20, height: 20, flexShrink: 0 }} checked={f.scopes.includes(x.id)} onChange={(e) => setF({ ...f, scopes: e.target.checked ? [...f.scopes, x.id] : f.scopes.filter((s) => s !== x.id) })} />
+                  <span className="small">{x.label}</span>
+                </label>
+              ))}
+            </div>
+            <span className="mute small" style={{ fontWeight: 400 }}>Jamais de coordonnées, de salaires, de codes badgeuse ni de dossiers salariés par l’API.</span>
+          </div>
+          {d.admin && d.orgs.length > 1 && (
+            <div className="field">Établissements
+              <div className="chips">{d.orgs.map((o: any) => <button key={o.id} type="button" className="chip" aria-pressed={f.orgIds.includes(o.id)} onClick={() => setF({ ...f, orgIds: f.orgIds.includes(o.id) ? f.orgIds.filter((x) => x !== o.id) : [...f.orgIds, o.id] })}>{o.name}</button>)}</div>
+              <span className="mute small" style={{ fontWeight: 400 }}>L’établissement ouvert est toujours compris ; cochez les autres pour une clé de groupe.</span>
+            </div>
+          )}
+          <div className="field">Valable
+            <div className="chips">{[['90', '3 mois'], ['365', '1 an'], ['none', 'Sans fin']].map(([v, l]) => <button key={v} type="button" className="chip" aria-pressed={f.expires === v} onClick={() => setF({ ...f, expires: v })}>{l}</button>)}</div>
+          </div>
+          <input className="input" type="password" autoComplete="current-password" placeholder="Votre mot de passe, pour confirmer" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} style={{ maxWidth: 300 }} />
+          <div className="row" style={{ gap: 8 }}>
+            <button type="button" className="btn gold small" disabled={a.busy || !f.name.trim() || !f.scopes.length} onClick={() => a.run(async () => {
+              const r = await api('/api/manager', { action: 'api-key-create', ...f });
+              setFresh({ key: r.key, name: f.name }); setOpen(false); setF({ name: '', scopes: ['planning:read'], orgIds: [], expires: '365', password: '' }); await load();
+            })}>Créer la clé</button>
+            <button type="button" className="btn small" onClick={() => setOpen(false)}>Annuler</button>
+          </div>
+        </div>
+      )}
       <div className="err" role="alert">{a.err}</div>
     </div>
   );

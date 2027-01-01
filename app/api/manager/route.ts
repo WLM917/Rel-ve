@@ -12,7 +12,9 @@ import { cleanPlace, placeFromText } from '@/lib/address';
 import { planById } from '@/lib/plans';
 import { covers, defaultServices, MAX_SERVICES, samePoste, servicesFrom, sortPostes, type Service } from '@/lib/staffing';
 import { sendPush } from '@/lib/push';
-import { absLabel, dayCount, daysBetween, rangeText } from '@/lib/absence';
+import { ABSENCES, absLabel, dayCount, daysBetween, rangeText } from '@/lib/absence';
+import { cleanSilae, isPayMonth, payrollFor, silaeFile, SILAE_HOURS, SILAE_VARS } from '@/lib/payroll';
+import { API_SCOPES, isScope, newApiKey } from '@/lib/apikeys';
 import { clashOf, unavailOn, unavailText, type Unavail } from '@/lib/avail';
 import { leaveOf, ouvrable } from '@/lib/leave';
 import {
@@ -44,13 +46,13 @@ async function manager(): Promise<Ctx> {
 // Ce que la RH et la comptabilité peuvent ouvrir et faire ; tout le reste est réservé à la direction et aux managers d'équipe.
 const ONLY: Record<'rh' | 'accountant', { views: string[]; actions: string[] }> = {
   rh: {
-    views: ['week', 'month', 'team', 'pending', 'hours', 'activity', 'orgs', 'report', 'reports', 'closure'],
+    views: ['week', 'month', 'team', 'pending', 'hours', 'activity', 'orgs', 'report', 'reports', 'closure', 'payroll'],
     actions: ['employee-add', 'employee-update', 'employee-checked', 'employee-reset', 'employee-remove', 'request-accept', 'request-refuse',
-      'team-link', 'absence-set', 'absence-decide', 'cp-base-set', 'postes-bulk', 'org-switch'],
+      'team-link', 'absence-set', 'absence-decide', 'cp-base-set', 'postes-bulk', 'org-switch', 'payroll-ids-save'],
   },
   accountant: {
-    views: ['week', 'month', 'pending', 'hours', 'pilotage', 'orgs', 'report', 'reports', 'closure', 'group'],
-    actions: ['hours-validate', 'month-close', 'revenue', 'counter-reset', 'org-switch'],
+    views: ['week', 'month', 'pending', 'hours', 'pilotage', 'orgs', 'report', 'reports', 'closure', 'group', 'payroll'],
+    actions: ['hours-validate', 'month-close', 'revenue', 'counter-reset', 'org-switch', 'payroll-codes-save', 'payroll-ids-save'],
   },
 };
 function gate(c: Ctx, kind: 'views' | 'actions', name: string) {
@@ -336,7 +338,7 @@ async function peopleCount(orgId: string) {
 async function team(c: Ctx) {
   const rows = await q<any>(
     `select id, name, poste, contract, mission_start, mission_end, weekly_hours, badge_pin, invite_token,
-            (password_hash is not null) as activated, is_lead, lead_postes, hourly_cost, minor, hire_date, dpae_at, dpae_ref, onboarding, self_added_at, checked, skills,
+            (password_hash is not null) as activated, is_lead, lead_postes, hourly_cost, minor, hire_date, dpae_at, dpae_ref, onboarding, self_added_at, checked, skills, payroll_id,
             (select count(*)::int from documents d where d.user_id = users.id) as docs,
             (select status from contracts k where k.user_id = users.id and k.status <> 'cancelled' order by k.created_at desc limit 1) as contract_status
        from users where org_id = $1 and role = 'employee' and active order by name`, [c.org]);
@@ -1172,6 +1174,38 @@ export const GET = guard(async (req) => {
       }
       return ok({ ...out, from, to, kinds: REPORTS.filter((r) => !r.owner || c.owner).map((r) => ({ id: r.id, label: r.label })), group: ids.length > 1 });
     }
+    case 'payroll': {
+      // Export vers la paie (Silae) : codes du dossier, matricules, et ce qui manque pour le mois choisi.
+      direction(c);
+      const month = isPayMonth(p.get('month')) ? p.get('month')! : new Date(Date.UTC(+today().slice(0, 4), +today().slice(5, 7) - 2, 15)).toISOString().slice(0, 7);
+      const o = await one<{ payroll: any; convention: string }>('select payroll, convention from orgs where id = $1', [c.org]);
+      const codes = cleanSilae(o?.payroll?.silae);
+      const used = (await q<{ code: string }>('select distinct code from absences where org_id = $1', [c.org])).map((r) => r.code);
+      const pay = await payrollFor(c.org, month);
+      const f = silaeFile(pay, codes);
+      return ok({
+        month, codes, convention: asConvention(o?.convention),
+        hours: SILAE_HOURS.filter(([k]) => asConvention(o?.convention) === 'hcr' ? !['over25'].includes(k) : !['over10', 'over20'].includes(k)).map(([k, label]) => ({ key: k, label })),
+        vars: SILAE_VARS.filter(([k]) => k !== 'nightComp' || asConvention(o?.convention) === 'hcr').map(([k, label]) => ({ key: k, label })),
+        absences: [...new Set([...ABSENCES.map(([k]) => k), ...used])].map((code) => ({ code, label: absLabel(code), used: used.includes(code) })),
+        people: (await q<any>(`select id, name, poste, payroll_id from users where org_id = $1 and role = 'employee' and active order by name`, [c.org])).filter((x) => sees(c, x)),
+        preview: { lines: f.count, missing: f.missing, unmapped: f.unmapped },
+        canCodes: c.owner || c.access === 'accountant',
+      });
+    }
+    case 'api-keys': {
+      // Les clés de l'API Relève de cet établissement (jamais la clé elle-même : seulement son début).
+      if (!c.owner) throw new UserError('Réservé à la direction.');
+      const rows = await q<any>(`select k.id, k.name, k.prefix, k.scopes, k.org_ids, k.created_at, k.expires_at, k.last_used_at, k.revoked_at, u.name as by,
+                                        (select count(*)::int from api_calls a where a.key_id = k.id and a.at > now() - interval '1 day') as calls
+                                   from api_keys k left join users u on u.id = k.created_by where k.org_id = $1 order by k.revoked_at nulls first, k.created_at desc limit 50`, [c.org]);
+      const names = new Map((await q<{ id: string; name: string }>('select id, name from orgs where id = any($1::uuid[])', [await orgIdsOf(c)])).map((o) => [o.id, o.name]));
+      return ok({
+        scopes: API_SCOPES.map(([id, label]) => ({ id, label })), admin: c.access === 'admin',
+        orgs: [...names].map(([id, name]) => ({ id, name })),
+        keys: rows.map((k) => ({ ...k, orgs: [...new Set([c.org, ...(k.org_ids || [])])].map((id) => names.get(id) || 'autre établissement'), expired: !!k.expires_at && new Date(k.expires_at) < new Date() })),
+      });
+    }
     case 'reports': {
       const groups = c.u.role === 'manager' ? (await orgIdsOf(c)).length : 1;
       return ok({ kinds: REPORTS.filter((r) => !r.owner || c.owner).map((r) => ({ id: r.id, label: r.label })), group: groups > 1, costs: can.costs(c.access) });
@@ -1247,6 +1281,16 @@ function skillsFrom(v: unknown, poste: string) {
   for (const x of raw) if (!samePoste(x, poste) && !out.some((y) => samePoste(y, x))) out.push(x);
   return out.slice(0, 8);
 }
+/** Le matricule de paie d'une personne (unique dans l'établissement). */
+async function setPayrollId(orgId: string, userId: string, raw: unknown) {
+  const v = str(raw, 30).replace(/[;"\r\n]/g, '');
+  if (v) {
+    const other = await one<{ name: string }>(`select name from users where org_id = $1 and role = 'employee' and active and payroll_id = $2 and id <> $3`, [orgId, v, userId]);
+    if (other) throw new UserError(`Le matricule ${v} est déjà celui de ${other.name}.`);
+  }
+  await q('update users set payroll_id = $1 where id = $2', [v || null, userId]);
+}
+
 /** La personne peut tenir ce poste : c'est le sien, ou une de ses compétences. */
 const canDo = (e: { poste?: string; skills?: string[] | null }, poste: string) =>
   samePoste(e.poste || '', poste) || (e.skills || []).some((k) => samePoste(k, poste));
@@ -1446,6 +1490,7 @@ export const POST = guard(async (req) => {
       }
       if ((c.owner || c.access === 'rh') && 'hourlyCost' in b) await q('update users set hourly_cost = $1 where id = $2', [costOf(b.hourlyCost), (e as any).id]);
       await q('update users set minor = $1, hire_date = $2, skills = $3 where id = $4', [b.minor === true, isDate(b.hireDate) ? b.hireDate : null, skillsFrom(b.skills, f.poste), (e as any).id]);
+      if ('payrollId' in b && c.u.role === 'manager') await setPayrollId(org, (e as any).id, b.payrollId);
       return ok({ id: (e as any).id });
     }
 
@@ -1476,6 +1521,7 @@ export const POST = guard(async (req) => {
       }
       if ((c.owner || c.access === 'rh') && 'hourlyCost' in b) await q('update users set hourly_cost = $1 where id = $2', [costOf(b.hourlyCost), e.id]);
       if ('skills' in b) await q('update users set skills = $1 where id = $2', [skillsFrom(b.skills, f.poste), e.id]);
+      if ('payrollId' in b && c.u.role === 'manager') await setPayrollId(org, e.id, b.payrollId);
       if ('minor' in b) await q('update users set minor = $1 where id = $2', [b.minor === true, e.id]);
       if ('hireDate' in b) await q('update users set hire_date = $1 where id = $2', [isDate(b.hireDate) ? b.hireDate : null, e.id]);
       await q(
@@ -1976,6 +2022,67 @@ export const POST = guard(async (req) => {
       await audit(c, { type: approve ? 'absence-approved' : 'absence-refused', target: e.id, day: r.day_from,
         summary: `Demande d'absence ${approve ? 'acceptée' : 'refusée'} · ${e.name}`, after: `${label} ${rangeText(r.day_from, r.day_to)}${answer ? ` — « ${answer} »` : ''}` });
       return ok({ approved: approve, days: days.length, removed });
+    }
+
+    case 'api-key-create': {
+      // Nouvelle clé d'API : affichée une seule fois ; on ne garde que son empreinte. Geste sensible : son propre mot de passe.
+      if (!c.owner) throw new UserError('Réservé à la direction.');
+      await confirmSelf(c, b.password);
+      const name = str(b.name, 60);
+      if (!name) throw new UserError('Donnez un nom à la clé (ex. « Logiciel de paie du groupe »).');
+      const scopes = [...new Set<string>((Array.isArray(b.scopes) ? b.scopes : []).filter(isScope))];
+      if (!scopes.length) throw new UserError('Cochez au moins un droit.');
+      const mine = await orgIdsOf(c);
+      const orgIds = c.access === 'admin' && Array.isArray(b.orgIds) ? [...new Set<string>(b.orgIds.map(String))].filter((id) => mine.includes(id) && id !== org) : [];
+      const days = b.expires === '90' ? 90 : b.expires === '365' ? 365 : null;
+      const active = await one<{ n: number }>(`select count(*)::int as n from api_keys where org_id = $1 and revoked_at is null`, [org]);
+      if ((active?.n ?? 0) >= 10) throw new UserError('10 clés actives au plus : révoquez-en une.');
+      const k = newApiKey();
+      const r = await one<{ id: string }>(`insert into api_keys(org_id, name, prefix, key_hash, scopes, org_ids, created_by, expires_at)
+                                           values ($1, $2, $3, $4, $5, $6, $7, case when $8::int is null then null else now() + make_interval(days => $8::int) end) returning id`,
+        [org, name, k.prefix, k.hash, scopes, orgIds, c.u.id, days]);
+      await audit(c, { type: 'api-key-created', summary: `Clé d’API créée · ${name}`, after: `${scopes.join(', ')}${orgIds.length ? `, ${orgIds.length + 1} établissements` : ''}${days ? `, ${days} jours` : ''}` });
+      return ok({ id: r!.id, key: k.key, prefix: k.prefix });
+    }
+
+    case 'api-key-revoke': {
+      if (!c.owner) throw new UserError('Réservé à la direction.');
+      const r = await one<{ name: string }>('update api_keys set revoked_at = now() where id::text = $1 and org_id = $2 and revoked_at is null returning name', [String(b.id || ''), org]);
+      if (!r) throw new UserError('Clé introuvable ou déjà révoquée.');
+      await audit(c, { type: 'api-key-revoked', summary: `Clé d’API révoquée · ${r.name}` });
+      return ok();
+    }
+
+    case 'payroll-codes-save': {
+      // Les codes du dossier Silae de l'entreprise (donnés par le gestionnaire de paie).
+      direction(c);
+      if (!c.owner && c.access !== 'accountant') throw new UserError('Réservé à la direction et à la comptabilité.');
+      const silae = cleanSilae(b.silae);
+      await q(`update orgs set payroll = coalesce(payroll, '{}'::jsonb) || jsonb_build_object('silae', $2::jsonb) where id = $1`, [org, JSON.stringify(silae)]);
+      await audit(c, { type: 'payroll-codes', summary: 'Codes de paie (Silae) enregistrés', after: [...Object.entries(silae.hs).map(([k, v]) => `${k}=HS-${v}`), ...Object.entries(silae.abs).map(([k, v]) => `${k}=AB-${v}`), ...Object.entries(silae.ev).map(([k, v]) => `${k}=EV-${v}`)].join(', ').slice(0, 1900) });
+      return ok({ codes: silae });
+    }
+
+    case 'payroll-ids-save': {
+      // Les matricules de paie (tels qu'ils sont dans le logiciel de paie).
+      direction(c);
+      const ids = b.ids && typeof b.ids === 'object' ? b.ids : {};
+      const team = new Map((await q<any>(`select id, name, poste from users where org_id = $1 and role = 'employee' and active`, [org])).filter((x) => sees(c, x)).map((x) => [x.id, x]));
+      const seen = new Map<string, string>();
+      let n = 0;
+      for (const [id, raw] of Object.entries(ids).slice(0, 1000)) {
+        if (!team.has(id)) continue;
+        const v = str(raw, 30).replace(/[;"\r\n]/g, '');
+        if (v && seen.has(v)) throw new UserError(`Le matricule ${v} est donné à deux personnes (${seen.get(v)} et ${team.get(id).name}).`);
+        if (v) seen.set(v, team.get(id).name);
+        await q('update users set payroll_id = $1 where id = $2', [v || null, id]);
+        n++;
+      }
+      // Un matricule déjà pris par quelqu'un d'autre de l'établissement (pas dans cet envoi).
+      const dup = await one<{ payroll_id: string }>(`select payroll_id from users where org_id = $1 and role = 'employee' and active and payroll_id is not null group by payroll_id having count(*) > 1 limit 1`, [org]);
+      if (dup) throw new UserError(`Le matricule ${dup.payroll_id} est donné à deux personnes : corrigez-le.`);
+      if (n) await audit(c, { type: 'payroll-ids', summary: `Matricules de paie enregistrés · ${n} personne${n > 1 ? 's' : ''}` });
+      return ok({ saved: n });
     }
 
     case 'replace-ask': {

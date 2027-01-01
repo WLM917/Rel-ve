@@ -398,6 +398,27 @@ alter table users add column if not exists totp_recovery text[] not null default
 -- Connexions ratées (par identifiant et par adresse IP), pour faire attendre de plus en plus longtemps après plusieurs échecs.
 create table if not exists login_fails (key text not null, at timestamptz not null default now());
 create index if not exists login_fails_key on login_fails(key, at);
+-- Paie : matricule de chaque salarié dans le logiciel de paie, et correspondance des codes pour l'export Silae.
+alter table users add column if not exists payroll_id text;
+alter table orgs add column if not exists payroll jsonb not null default '{}';
+-- API Relève : clés données par la direction (on ne garde que leur empreinte), et appels récents (limite par minute).
+create table if not exists api_keys (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references orgs(id) on delete cascade,
+  name text not null,
+  prefix text not null,
+  key_hash text not null unique,
+  scopes text[] not null default '{}',
+  org_ids uuid[] not null default '{}',
+  created_by uuid references users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz,
+  last_used_at timestamptz,
+  revoked_at timestamptz
+);
+create index if not exists api_keys_org on api_keys(org_id);
+create table if not exists api_calls (key_id uuid not null references api_keys(id) on delete cascade, at timestamptz not null default now(), method text not null default '', path text not null default '', status int not null default 0);
+create index if not exists api_calls_key on api_calls(key_id, at);
 create index if not exists support_hits_ip on support_hits(ip, at);
 commit;
 `;

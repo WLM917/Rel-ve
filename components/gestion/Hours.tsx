@@ -6,6 +6,7 @@ import { balance, counterBadge, dayMonth, fmtMin, shortDay, today, TONE } from '
 import { api, useAction, WeekNav } from '../ui';
 import { can, type Access } from '@/lib/access';
 import { MonthClose, Reports } from './Reports';
+import { PaySilae } from './Paie';
 
 export function Hours({ start, setStart, access = null, direction = false }: { start: string; setStart: (s: string) => void; owner?: boolean; access?: Access | null; direction?: boolean }) {
   const [d, setD] = useState<any>(null);
@@ -72,6 +73,7 @@ export function Hours({ start, setStart, access = null, direction = false }: { s
       </div>
       {direction && <MonthClose />}
       {can.pay(access) && <PayExport convention={d.convention} />}
+      {can.pay(access) && <PaySilae />}
       <Reports />
       <div className="small soft">
         <b style={{ color: 'var(--plus)' }}>En vert</b> : heures faites en plus du contrat. <b style={{ color: 'var(--minus)' }}>En rouge</b> : heures en moins.
