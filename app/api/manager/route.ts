@@ -51,6 +51,12 @@ function checkPoste(c: Ctx, poste: string) {
   throw new UserError(`Vous gérez seulement : ${c.u.lead_postes.join(', ')}. Choisissez un de ces postes.`);
 }
 
+// Les établissements qu'un compte de direction peut ouvrir : celui ouvert, et ceux de son groupe.
+async function orgIdsOf(c: Ctx) {
+  const rows = await q<{ org_id: string }>('select org_id from org_access where user_id = $1', [c.u.id]);
+  return [...new Set([c.org, ...rows.map((r) => r.org_id)])];
+}
+
 async function allowedIds(c: Ctx) {
   const rows = await q<{ id: string; poste: string }>(
     `select id, poste from users where org_id = $1 and role = 'employee' and active`, [c.org]);
@@ -588,6 +594,24 @@ export const GET = guard(async (req) => {
   const start = startOf(p.get('start'));
   switch (p.get('view')) {
     case 'week': return ok(await weekView(c, start));
+    case 'orgs': {
+      // Plusieurs établissements : ceux que ce compte de direction peut ouvrir, avec l'essentiel de la semaine pour chacun.
+      ownerOnly(c);
+      const ids = await orgIdsOf(c);
+      const end = addDays(start, 6);
+      const rows = await q<any>(
+        `select o.id, o.name, o.kind, o.city,
+                (select count(*)::int from users u where u.org_id = o.id and u.role = 'employee' and u.active) as people,
+                (select coalesce(sum(extract(epoch from ((s.d_end::time - s.d_start::time) + case when s.d_end::time <= s.d_start::time then interval '24 hours' else interval '0' end)) / 60), 0)::int
+                   from shifts s where s.org_id = o.id and s.day between $2 and $3 and s.d_on) as planned_min,
+                (select count(*)::int from shifts s where s.org_id = o.id and s.day between $2 and $3
+                   and (s.d_on is distinct from s.p_on or (s.d_on and (s.d_start is distinct from s.p_start or s.d_end is distinct from s.p_end)))) as dirty,
+                (select count(*)::int from absence_requests r where r.org_id = o.id and r.status = 'pending') as absences,
+                (select count(*)::int from shift_swaps w where w.org_id = o.id and w.status = 'taken') as swaps,
+                (select count(*)::int from missions m where m.org_id = o.id and m.status = 'open' and m.day >= $4) as missions
+           from orgs o where o.id = any($1::uuid[]) order by o.name`, [ids, start, end, today()]);
+      return ok({ current: c.org, start, label: weekLabel(start), orgs: rows });
+    }
     case 'month': {
       // Le planning du mois : qui travaille quel jour (horaires en cours, publiés ou non), et les absences.
       const m = /^\d{4}-\d{2}$/.test(p.get('month') || '') ? p.get('month')! : today().slice(0, 7);
@@ -1208,6 +1232,33 @@ export const POST = guard(async (req) => {
       }
       await audit(c, { type: 'hours-validated', day: start, summary: `Heures validées · ${people.length} ${people.length > 1 ? 'personnes' : 'personne'}, semaine ${weekLabel(start)}` });
       return ok({ count: people.length });
+    }
+
+    case 'org-add': {
+      // Ajouter un établissement au groupe : même compte de direction, équipe et planning à part.
+      ownerOnly(c);
+      const name = str(b.name, 80), kind = str(b.kind, 30) || 'Hôtel', city = str(b.city, 60);
+      if (!name || city.length < 2) throw new UserError("Indiquez le nom et la ville de l'établissement.");
+      const ids = await orgIdsOf(c);
+      if (ids.length >= 30) throw new UserError('30 établissements au plus pour un compte.');
+      const id = await tx(async (k) => {
+        const o = await k.query(`insert into orgs(name, kind, city, search_key, kiosk_token, presets) values ($1, $2, $3, $4, $5, $6) returning id`,
+          [name, kind, city, orgSearchKey(name, city, kind), newToken(18), JSON.stringify(DEFAULT_PRESETS)]);
+        await k.query(`insert into org_access(user_id, org_id) values ($1, $2), ($1, $3) on conflict do nothing`, [c.u.id, org, o.rows[0].id]);
+        return o.rows[0].id as string;
+      });
+      await audit(c, { type: 'org-added', summary: `Établissement ajouté · ${name}`, after: `${kind}, ${city}` });
+      return ok({ id });
+    }
+
+    case 'org-switch': {
+      // Ouvrir un autre établissement du groupe : tout l'espace responsable passe sur lui.
+      ownerOnly(c);
+      const target = String(b.orgId || '');
+      if (!(await orgIdsOf(c)).includes(target)) throw new UserError('Établissement introuvable.');
+      await q(`insert into org_access(user_id, org_id) values ($1, $2) on conflict do nothing`, [c.u.id, org]);
+      await q('update users set org_id = $1 where id = $2', [target, c.u.id]);
+      return ok();
     }
 
     case 'mission-create': {

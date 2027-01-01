@@ -15,6 +15,7 @@ export function Settings() {
   if (!org) return <p className="mute">{a.err || 'Chargement…'}</p>;
   return (
     <div className="stack" style={{ gap: 18 }}>
+      <Establishments />
       <SettingsForm key={org.kiosk_token + org.name} org={org} origin={origin} reload={load} />
       <LegalForm org={org} />
       <Subscription org={org} people={people} />
@@ -211,6 +212,56 @@ function SettingsForm({ org, origin, reload }: any) {
         <div className="row"><button className="btn gold" disabled={a.busy}>Enregistrer</button>{saved && <span className="note">Enregistré.</span>}</div>
       </form>
 
+    </div>
+  );
+}
+
+/** Plusieurs établissements sous un même compte : la vue d'ensemble du groupe, en ouvrir un, en ajouter un. */
+export function Establishments() {
+  const [d, setD] = useState<any>(null);
+  const [adding, setAdding] = useState(false);
+  const [f, setF] = useState({ name: '', kind: 'Hôtel', city: '' });
+  const a = useAction();
+  const load = useCallback(async () => setD(await api('/api/manager?view=orgs')), []);
+  useEffect(() => { load().catch(() => {}); }, [load]);
+  if (!d) return null;
+  const open = (id: string) => a.run(async () => { await api('/api/manager', { action: 'org-switch', orgId: id }); window.location.href = '/gestion'; });
+  const h = (m: number) => `${Math.floor(m / 60)} h${m % 60 ? String(m % 60).padStart(2, '0') : ''}`;
+  return (
+    <div className="card stack" style={{ gap: 12 }}>
+      <div className="row between">
+        <h3>{d.orgs.length > 1 ? `Mes établissements (${d.orgs.length})` : 'Mes établissements'}</h3>
+        {!adding && <button type="button" className="btn small" onClick={() => setAdding(true)}>Ajouter un établissement</button>}
+      </div>
+      {d.orgs.length === 1 && !adding && <div className="soft small">Vous gérez plusieurs hôtels ou restaurants ? Ajoutez-les ici : un seul compte, une équipe et un planning par établissement, et une vue d’ensemble du groupe.</div>}
+      {d.orgs.length > 1 && <div className="soft small">Semaine {d.label}. Chaque établissement a son équipe et son planning ; vous passez de l’un à l’autre ici ou en haut de la page.</div>}
+      {d.orgs.length > 1 && d.orgs.map((o: any) => (
+        <div key={o.id} className="card line row between" style={{ gap: 10, padding: 12, borderColor: o.id === d.current ? 'var(--gold2)' : undefined }}>
+          <div>
+            <b>{o.name}</b> <span className="mute small">· {o.kind}{o.city ? `, ${o.city}` : ''}</span>
+            <div className="small soft">{o.people} {o.people > 1 ? 'personnes' : 'personne'} · {h(o.planned_min)} au planning cette semaine{o.dirty ? ` · ${o.dirty} changement${o.dirty > 1 ? 's' : ''} à publier` : ''}</div>
+            {(o.absences + o.swaps + o.missions) > 0 && <div className="small" style={{ color: 'var(--gold2)' }}>{[o.absences && `${o.absences} demande${o.absences > 1 ? 's' : ''} d’absence`, o.swaps && `${o.swaps} échange${o.swaps > 1 ? 's' : ''} à valider`, o.missions && `${o.missions} mission${o.missions > 1 ? 's' : ''} ouverte${o.missions > 1 ? 's' : ''}`].filter(Boolean).join(' · ')}</div>}
+          </div>
+          {o.id === d.current ? <span className="pill gold">Ouvert</span> : <button type="button" className="btn small" disabled={a.busy} onClick={() => open(o.id)}>Ouvrir</button>}
+        </div>
+      ))}
+      {adding && (
+        <div className="stack" style={{ gap: 10 }}>
+          <label className="field">Nom de l’établissement<input className="input" maxLength={80} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+          <div className="field">Activité<div className="chips">{ACTIVITIES.map((k) => <button type="button" key={k} className="chip" aria-pressed={f.kind === k} onClick={() => setF({ ...f, kind: k })}>{k}</button>)}</div></div>
+          <label className="field">Ville<input className="input" maxLength={60} value={f.city} onChange={(e) => setF({ ...f, city: e.target.value })} /></label>
+          <div className="row" style={{ gap: 8 }}>
+            <button type="button" className="btn gold" disabled={a.busy || !f.name.trim() || f.city.trim().length < 2} onClick={() => a.run(async () => {
+              const r = await api('/api/manager', { action: 'org-add', ...f });
+              setAdding(false); setF({ name: '', kind: 'Hôtel', city: '' }); await load();
+              if (confirm(`${f.name} est ajouté. L’ouvrir maintenant pour y ajouter son équipe ?`)) open(r.id);
+            })}>Ajouter</button>
+            <button type="button" className="btn" onClick={() => setAdding(false)}>Annuler</button>
+          </div>
+          <div className="mute small">L’adresse exacte, les réglages et l’équipe se remplissent ensuite dans cet établissement.</div>
+        </div>
+      )}
+      <div className="err" role="alert">{a.err}</div>
     </div>
   );
 }

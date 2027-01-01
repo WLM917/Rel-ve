@@ -249,7 +249,8 @@ export const POST = guard(async (req) => {
 /** Prévient la direction et les managers du poste de la personne (jamais la personne elle-même). */
 async function tellBosses(u: { id: string; org_id: string; poste: string }, msg: { title: string; body: string; url: string }, origin: string) {
   const bosses = await q<{ id: string; role: string; lead_postes: string[] | null }>(
-    `select id, role, lead_postes from users where org_id = $1 and active and (role = 'manager' or is_lead) and id <> $2`, [u.org_id, u.id]);
+    `select id, role, lead_postes from users where active and id <> $2
+        and ((org_id = $1 and (role = 'manager' or is_lead)) or (role = 'manager' and id in (select user_id from org_access where org_id = $1)))`, [u.org_id, u.id]);
   const to = bosses.filter((m) => m.role === 'manager' || !(m.lead_postes || []).length || (m.lead_postes || []).map(normPoste).includes(normPoste(u.poste)));
   await sendPush(to.map((m) => m.id), msg, origin).catch(() => 0);
 }
