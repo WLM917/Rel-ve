@@ -236,7 +236,7 @@ export async function createDemo(kind: DemoKind = 'hotel') {
       select $1, s.user_id, k.kind, k.at from s, lateral (values
         ('start', s.t0), ('pause_start', s.t0 + interval '3 hours'), ('pause_end', s.t0 + interval '3 hours 30 minutes'), ('end', s.t3)
       ) as k(kind, at)
-      where k.at < now() and s.t0 > now() - interval '9 days' and (k.kind not like 'pause%' or s.t3 - s.t0 >= interval '6 hours')`, [org]);
+      where k.at < now() and s.t0 > now() - interval '16 days' and (k.kind not like 'pause%' or s.t3 - s.t0 >= interval '6 hours')`, [org]);
 
     // Le dossier d'embauche : dates d'embauche, DPAE faites, un nouveau à déclarer, un contrat à signer.
     await c.query("update users set created_at = now() - interval '30 days' where org_id = $1", [org]);
@@ -261,6 +261,42 @@ export async function createDemo(kind: DemoKind = 'hotel') {
     await c.query(
       `insert into notifications(org_id, user_id, week_start, title, body) values ($1, $2, null, 'Un contrat attend votre signature', $3)`,
       [org, ids['Inès Morel'], `${contractTitle('cdi', 'Inès Morel')}. Ouvrez « Mon dossier » dans l'appli pour le lire et le signer.`]);
+
+    // De quoi voir les nouveautés dès l'ouverture de la démo : une indisponibilité, un échange à valider, des pointages à vérifier.
+    {
+      const week = (await c.query<{ user_id: string; day: string; p_start: string; poste: string; name: string }>(
+        `select s.user_id, s.day::text as day, s.p_start, u.poste, u.name from shifts s join users u on u.id = s.user_id
+          where s.org_id = $1 and s.p_on and s.d_on and u.contract <> 'interim' order by s.day, s.p_start`, [org])).rows;
+      const worksOn = (u: string, day: string) => week.some((x) => x.user_id === u && x.day === day);
+      // Indisponible chaque semaine, un jour où la personne est déjà au repos (cours du soir).
+      for (const [name] of cfg.team) {
+        const id = ids[name];
+        const wd = [0, 1, 2, 3, 4, 5, 6].find((i) => !worksOn(id, addDays(mon, i)));
+        if (id && wd !== undefined && week.some((x) => x.user_id === id)) {
+          await c.query(`insert into unavailability(org_id, user_id, weekday, note) values ($1, $2, $3, 'cours')`, [org, id, wd]);
+          break;
+        }
+      }
+      // Un horaire à venir proposé, pris par un collègue du même poste : à valider par le responsable.
+      const future = week.filter((x) => x.day > t0);
+      const ordered = [...future.filter((x) => x.name.startsWith('Inès')), ...future];
+      for (const x of ordered) {
+        const mate = week.find((y) => y.user_id !== x.user_id && y.poste === x.poste && !worksOn(y.user_id, x.day));
+        if (!mate) continue;
+        const sh = (await c.query<{ id: string; p_end: string }>('select id, p_end from shifts where user_id = $1 and day = $2 and p_on order by p_start limit 1', [x.user_id, x.day])).rows[0];
+        await c.query(`insert into shift_swaps(org_id, shift_id, from_user, to_user, day, t_start, t_end, note, status, taken_at) values ($1, $2, $3, $4, $5, $6, $7, 'Rendez-vous chez le médecin', 'taken', now())`,
+          [org, sh.id, x.user_id, mate.user_id, x.day, x.p_start, sh.p_end]);
+        break;
+      }
+      // Des pointages à vérifier : une arrivée en retard, un départ oublié, un horaire sans pointage (jours déjà passés).
+      const past = week.filter((x) => x.day < t0).reverse();
+      const pick = (skip: string[]) => past.find((x) => !skip.includes(x.user_id));
+      const late = pick([]), noEnd = pick([late?.user_id || '']), none = pick([late?.user_id || '', noEnd?.user_id || '']);
+      if (late) await c.query(`update clock_events set at = at + interval '17 minutes' where user_id = $1 and kind = 'start' and (at at time zone 'Europe/Paris')::date = $2`, [late.user_id, late.day]);
+      if (noEnd) await c.query(`delete from clock_events where user_id = $1 and kind = 'end' and (at at time zone 'Europe/Paris')::date between $2::date and $2::date + 1
+                                  and at < now() - interval '16 hours'`, [noEnd.user_id, noEnd.day]);
+      if (none) await c.query(`delete from clock_events where user_id = $1 and (at at time zone 'Europe/Paris')::date = $2`, [none.user_id, none.day]);
+    }
 
     if (cfg.askAbsence) {
       const x = cfg.askAbsence, from = addDays(mon, 7 + x.from);

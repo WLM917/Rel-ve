@@ -232,7 +232,7 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
           </table>
         </div>
       )}
-      <div className="mute small">Les cases entourées en orange ne sont pas encore publiées : vos employés voient l'ancienne version jusqu'à ce que vous cliquiez sur « Publier ». Pour déplacer ou copier un horaire, appuyez longuement dessus (ou cliquez-glissez) et déposez-le dans une autre case.</div>
+      <div className="mute small">Les cases entourées en orange ne sont pas encore publiées : vos employés voient l'ancienne version jusqu'à ce que vous cliquiez sur « Publier ». Pour déplacer ou copier un horaire, appuyez longuement dessus (ou cliquez-glissez) et déposez-le dans une autre case. « Indispo » : la personne a dit dans son appli qu’elle ne peut pas travailler ce jour-là. Les échanges d’horaires entre employés s’affichent au-dessus du tableau quand un collègue en a pris un.</div>
       </>}
       {auto && <AutoPlan start={start} close={() => setAuto(false)} done={async (n: number) => { setAuto(false); setMsg(`${n} horaire${n > 1 ? 's' : ''} ajouté${n > 1 ? 's' : ''} (entouré${n > 1 ? 's' : ''} en orange) : vérifiez-les, puis publiez.`); await load(); }} />}
       {drag && <div className="drag-ghost" style={{ left: drag.x + 10, top: drag.y + 10 }}>{drag.label}</div>}

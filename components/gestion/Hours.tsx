@@ -79,7 +79,7 @@ export function Hours({ start, setStart, owner }: { start: string; setStart: (s:
 
 /** À vérifier dans les pointages de la semaine : retards, oublis de badge, pointages sans horaire prévu. */
 function Issues({ list }: { list: any[] }) {
-  if (!list.length) return null;
+  if (!list.length) return <div className="card line small" style={{ color: 'var(--ok)' }}>Pointages de la semaine : aucun retard, aucun oubli de badge, aucun horaire sans pointage.</div>;
   const icon: Record<string, string> = { absent: 'Aucun pointage', late: 'Retard', noend: 'Départ non badgé', extra: 'Sans horaire' };
   return (
     <div className="card line stack" style={{ gap: 8, borderColor: 'var(--warn)' }}>
