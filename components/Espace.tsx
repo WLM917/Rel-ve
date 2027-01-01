@@ -5,12 +5,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { addDays, balance, cap, dayMonth, fmtDay, fmtMin, longDay, mondayOf, today, TONE } from '@/lib/util';
 import { ABSENCES, rangeText } from '@/lib/absence';
 import { unavailOn, unavailText, unavailWhen, WEEKDAY_NAMES } from '@/lib/avail';
-import { api, Bell, logout, useAction, WeekNav } from './ui';
+import { api, Bell, clearOffline, logout, useAction, WeekNav } from './ui';
 import { DemoBarEmployee } from './Demo';
 import { MonDossier } from './MonDossier';
 import { Messages, useUnread } from './Messages';
 
-type Me = { name: string; poste: string; org: string; pin: string | null; contract: string; missionStart: string | null; missionEnd: string | null };
+type Me = { id: string; name: string; poste: string; org: string; pin: string | null; contract: string; missionStart: string | null; missionEnd: string | null };
 const TABS = [
   ['accueil', 'Accueil', 'M4 17a8 8 0 0 1 16 0M3 20h18M12 9V6M10 5h4'],
   ['planning', 'Planning', 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4'],
@@ -23,8 +23,14 @@ export function Espace({ me, demo, lead }: { me: Me; demo?: boolean; lead?: stri
   const [tab, setTab] = useState<string>('accueil');
   const [start, setStart] = useState(mondayOf(today()));
   const unread = useUnread();
-  useEffect(() => {
+  useEffect(() => { (async () => {
     if (!('serviceWorker' in navigator)) return;
+    // Un autre compte avait utilisé cet appareil (sans se déconnecter) : on efface son planning gardé avant tout.
+    try {
+      const was = localStorage.getItem('releve-user');
+      if (was && was !== me.id) await clearOffline();
+      localStorage.setItem('releve-user', me.id);
+    } catch { /* stockage indisponible */ }
     navigator.serviceWorker.register('/sw.js').catch(() => {});
     // Garder cette page, ses fichiers et le planning de la semaine sur le téléphone, pour les voir sans réseau
     // (la première fois, la page est chargée avant que le service worker s'en occupe).
@@ -35,7 +41,7 @@ export function Espace({ me, demo, lead }: { me: Me; demo?: boolean; lead?: stri
     };
     if (navigator.serviceWorker.controller) warm();
     else navigator.serviceWorker.addEventListener('controllerchange', warm, { once: true });
-  }, []);
+  })(); }, []);
   useEffect(() => {
     const read = () => { const h = window.location.hash.slice(1); if (TABS.some(([k]) => k === h)) setTab(h); };
     read();

@@ -1,5 +1,7 @@
 // Relève : notifications, et planning consultable sans connexion (le dernier planning ouvert reste affiché).
-const VERSION = 'v2';
+const VERSION = 'v3';
+// Ce qui est gardé pour le mode hors connexion ne sert plus au-delà de 14 jours (un planning aussi vieux n'est plus fiable).
+const MAX_AGE = 14 * 864e5;
 const PAGES = `releve-pages-${VERSION}`, STATIC = `releve-static-${VERSION}`, DATA = `releve-data-${VERSION}`;
 
 self.addEventListener('install', () => self.skipWaiting());
@@ -18,7 +20,9 @@ async function networkFirst(req, cacheName) {
     return res;
   } catch (err) {
     const hit = await cache.match(req, { ignoreVary: true });
-    if (hit) return hit;
+    const at = hit ? Date.parse(hit.headers.get('date') || '') : NaN;
+    if (hit && !(Date.now() - at > MAX_AGE)) return hit;
+    if (hit) await cache.delete(req, { ignoreVary: true });
     throw err;
   }
 }

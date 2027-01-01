@@ -1,4 +1,4 @@
-import { accessOf, currentUser, isBoss, newToken, normPoste, uniquePin, type User } from '@/lib/auth';
+import { accessOf, checkPassword, currentUser, isBoss, newToken, normPoste, uniquePin, type User } from '@/lib/auth';
 import { ACCESS_LABEL, ACCESSES, asAccess, can, type Access } from '@/lib/access';
 import { one, q, tx } from '@/lib/db';
 import { counters, PERSON_COLS, type Person } from '@/lib/counter';
@@ -1056,12 +1056,27 @@ async function reportFor(c: Ctx, orgId: string, kind: string, from: string, to: 
 // ——— Accès de la direction ————————————————————————————————————————————————————————
 async function directionOf(c: Ctx) {
   const rows = await q<any>(
-    `select u.id, u.name, u.access, u.org_id, (u.password_hash is not null) as activated, u.invite_token, u.totp_on,
+    `select u.id, u.name, u.access, u.org_id, (u.password_hash is not null) as activated, u.invite_token, u.invite_expires, u.totp_on,
             (select count(*)::int from org_access a where a.user_id = u.id) as orgs
        from users u where u.active and u.role = 'manager' and (u.org_id = $1 or u.id in (select user_id from org_access where org_id = $1))
       order by u.created_at`, [c.org]);
   return rows.map((r) => ({ id: r.id, name: r.name, access: asAccess(r.access), label: ACCESS_LABEL[asAccess(r.access)], activated: r.activated,
-    invite: c.owner && !r.activated ? r.invite_token : null, orgs: Math.max(1, r.orgs), totp: r.totp_on, me: r.id === c.u.id, here: r.org_id === c.org }));
+    invite: c.owner && !r.activated && r.invite_token && !(r.invite_expires && new Date(r.invite_expires) < new Date()) ? r.invite_token : null,
+    expires: !r.activated ? r.invite_expires : null, expired: !r.activated && !!r.invite_expires && new Date(r.invite_expires) < new Date(),
+    orgs: Math.max(1, r.orgs), totp: r.totp_on, me: r.id === c.u.id, here: r.org_id === c.org }));
+}
+
+/** Pour un geste sensible sur le compte d'un autre (nouveau lien, double authentification) : on retape son propre mot de passe. */
+async function confirmSelf(c: Ctx, password: unknown) {
+  const me = await one<{ password_hash: string | null }>('select password_hash from users where id = $1', [c.u.id]);
+  if (!me?.password_hash) return; // compte de démo, sans mot de passe
+  if (!checkPassword(String(password || ''), me.password_hash)) throw new UserError('Tapez votre propre mot de passe pour confirmer (il est incorrect).');
+}
+
+/** Prévenir la personne concernée d'un changement sur son compte (dans l'appli et sur son téléphone). */
+async function tellUser(c: Ctx, userId: string, title: string, body: string, origin: string) {
+  await q('insert into notifications(org_id, user_id, week_start, title, body) select org_id, id, null, $2, $3 from users where id = $1', [userId, title, body]).catch(() => 0);
+  await sendPush([userId], { title, body, url: '/gestion' }, origin).catch(() => 0);
 }
 
 async function directionTarget(c: Ctx, id: unknown) {
@@ -1182,7 +1197,8 @@ export const GET = guard(async (req) => {
         org: await one('select name, kind, city, kiosk_token, min_depart, min_recouche, work_minutes, housekeeping_poste, presets, created_at, is_demo, convention, ratio_target, legal, plan, address, postcode from orgs where id = $1', [c.org]),
         conventions: CONVENTIONS,
         people: await peopleCount(c.org),
-        me: { access: c.access, admin: c.access === 'admin', totp: c.u.totp_on, name: c.u.name },
+        me: { access: c.access, admin: c.access === 'admin', totp: c.u.totp_on, name: c.u.name,
+          recovery: (await one<{ n: number }>('select coalesce(cardinality(totp_recovery), 0) as n from users where id = $1', [c.u.id]))?.n ?? 0 },
       });
     default: return fail('Vue inconnue.');
   }
@@ -2039,7 +2055,7 @@ export const POST = guard(async (req) => {
       const n = await one<{ n: number }>(`select count(*)::int as n from users where active and role = 'manager' and org_id = $1`, [org]);
       if ((n?.n ?? 0) >= 30) throw new UserError('30 accès de direction au plus par établissement.');
       const token = newToken();
-      const u = await one<{ id: string }>(`insert into users(org_id, role, name, access, invite_token) values ($1, 'manager', $2, $3, $4) returning id`, [org, name, access, token]);
+      const u = await one<{ id: string }>(`insert into users(org_id, role, name, access, invite_token, invite_expires) values ($1, 'manager', $2, $3, $4, now() + interval '7 days') returning id`, [org, name, access, token]);
       if (orgs.length > 1) await q(`insert into org_access(user_id, org_id) select $1, x from unnest($2::uuid[]) as x on conflict do nothing`, [u!.id, orgs]);
       await audit(c, { type: 'access-added', summary: `Accès donné · ${name}`, after: `${ACCESS_LABEL[access]}${orgs.length > 1 ? `, ${orgs.length} établissements` : ''}` });
       return ok({ id: u!.id, token });
@@ -2058,18 +2074,21 @@ export const POST = guard(async (req) => {
     case 'access-link': {
       // Nouveau lien personnel (mot de passe oublié, ou lien perdu) : l'ancien mot de passe ne marche plus.
       const t = await directionTarget(c, b.id);
+      await confirmSelf(c, b.password);
       const token = newToken();
-      await q('update users set invite_token = $1, password_hash = null, totp_on = false, totp_secret = null where id = $2', [token, t.id]);
+      await q(`update users set invite_token = $1, invite_expires = now() + interval '7 days', password_hash = null, totp_on = false, totp_secret = null, totp_recovery = '{}' where id = $2`, [token, t.id]);
       await q('delete from push_subs where user_id = $1', [t.id]);
-      await audit(c, { type: 'access-reset', summary: `Nouveau lien d'accès · ${t.name}` });
+      await audit(c, { type: 'access-reset', summary: `Nouveau lien d'accès · ${t.name}`, after: 'Valable 7 jours, un seul usage' });
       return ok({ token });
     }
 
     case 'access-2fa-off': {
       // Téléphone perdu : la direction désactive la double authentification d'un autre compte.
       const t = await directionTarget(c, b.id);
-      await q('update users set totp_on = false, totp_secret = null where id = $1', [t.id]);
+      await confirmSelf(c, b.password);
+      await q(`update users set totp_on = false, totp_secret = null, totp_recovery = '{}' where id = $1`, [t.id]);
       await audit(c, { type: 'access-2fa-off', summary: `Double authentification désactivée · ${t.name}` });
+      await tellUser(c, t.id, 'Double authentification désactivée', `${c.u.name} a désactivé la double authentification de votre compte (téléphone perdu). Réactivez-la dans Réglages → Sécurité. Si vous n’avez rien demandé, prévenez tout de suite la direction.`, originOf(req));
       return ok();
     }
 

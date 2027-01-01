@@ -391,6 +391,10 @@ create table if not exists support_tickets (
 );
 create index if not exists support_tickets_status on support_tickets(status, created_at desc);
 create table if not exists support_hits (ip text not null, at timestamptz not null default now());
+-- Lien d'accès à la direction (RH, comptabilité…) : valable 7 jours, un seul usage.
+alter table users add column if not exists invite_expires timestamptz;
+-- Codes de secours de la double authentification (empreintes), chacun utilisable une fois.
+alter table users add column if not exists totp_recovery text[] not null default '{}';
 create index if not exists support_hits_ip on support_hits(ip, at);
 commit;
 `;

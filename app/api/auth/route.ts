@@ -1,8 +1,9 @@
 import QRCode from 'qrcode';
 import { checkPassword, clearSession, currentUser, hashPassword, newToken, setSession } from '@/lib/auth';
-import { checkCode, newSecret, otpauthUrl } from '@/lib/totp';
+import { checkCode, hashRecovery, newRecoveryCodes, newSecret, normRecovery, otpauthUrl } from '@/lib/totp';
+import { sendPush } from '@/lib/push';
 import { one, q, tx } from '@/lib/db';
-import { guard, ok, readBody, str, UserError } from '@/lib/http';
+import { guard, ok, originOf, readBody, str, UserError } from '@/lib/http';
 import { cleanPlace, placeFromText } from '@/lib/address';
 import { planById } from '@/lib/plans';
 import { DEFAULT_PRESETS, normIdentifier, orgSearchKey } from '@/lib/util';
@@ -12,6 +13,18 @@ export const dynamic = 'force-dynamic';
 function checkNewPassword(p: string) {
   if (p.length < 8) throw new UserError('Le mot de passe doit faire au moins 8 caractères.');
   if (p.length > 200) throw new UserError('Mot de passe trop long.');
+}
+
+/** Le deuxième facteur : le code de l'application (6 chiffres), ou un code de secours (utilisé une seule fois). */
+async function secondFactor(u: { id: string; totp_secret: string | null; totp_recovery: string[] | null }, code: unknown): Promise<'app' | 'recovery' | null> {
+  if (checkCode(u.totp_secret, code)) return 'app';
+  const c = normRecovery(code);
+  if (c.length !== 8) return null;
+  const h = hashRecovery(c);
+  if (!(u.totp_recovery || []).includes(h)) return null;
+  // Retiré en une seule requête : deux connexions en même temps ne peuvent pas utiliser le même code.
+  const r = await one('update users set totp_recovery = array_remove(totp_recovery, $2) where id = $1 and $2 = any(totp_recovery) returning id', [u.id, h]);
+  return r ? 'recovery' : null;
 }
 
 export const POST = guard(async (req) => {
@@ -49,7 +62,7 @@ export const POST = guard(async (req) => {
   if (action === 'login') {
     const identifier = normIdentifier(b.identifier);
     const password = String(b.password || '');
-    const u = await one<any>('select id, role, password_hash, totp_on, totp_secret from users where identifier=$1 and active', [identifier]);
+    const u = await one<any>('select id, role, org_id, name, password_hash, totp_on, totp_secret, totp_recovery from users where identifier=$1 and active', [identifier]);
     if (!u || !checkPassword(password, u.password_hash)) {
       // Pas encore de compte : peut-être une demande pour rejoindre un établissement qui attend.
       const r = !u && await one<any>(
@@ -65,7 +78,19 @@ export const POST = guard(async (req) => {
     // Double authentification : après le mot de passe, le code à 6 chiffres de l'application d'authentification.
     if (u.totp_on) {
       if (!String(b.code || '').trim()) return ok({ code: true });
-      if (!checkCode(u.totp_secret, b.code)) throw new UserError('Code incorrect : tapez le code à 6 chiffres affiché en ce moment dans votre application d’authentification.');
+      const how = await secondFactor(u, b.code);
+      if (!how) throw new UserError('Code incorrect : tapez le code à 6 chiffres affiché en ce moment dans votre application d’authentification, ou un de vos codes de secours.');
+      if (how === 'recovery') {
+        // Un code de secours a servi : c'est noté, et la personne est prévenue (au cas où ce ne serait pas elle).
+        const left = Math.max(0, (u.totp_recovery || []).length - 1);
+        await q(`insert into planning_audit(org_id, actor_id, event_type, summary, after_value) values ($1, $2, 'recovery-used', $3, $4)`,
+          [u.org_id, u.id, `Connexion avec un code de secours · ${u.name}`, `${left} code${left > 1 ? 's' : ''} restant${left > 1 ? 's' : ''}`]).catch(() => 0);
+        await q('insert into notifications(org_id, user_id, week_start, title, body) values ($1, $2, null, $3, $4)',
+          [u.org_id, u.id, 'Connexion avec un code de secours', `Il vous reste ${left} code${left > 1 ? 's' : ''} de secours. Si ce n’est pas vous, changez votre mot de passe et prévenez la direction. Nouveaux codes : Réglages → Sécurité.`]).catch(() => 0);
+        await sendPush([u.id], { title: 'Connexion avec un code de secours', body: `Il vous reste ${left} code${left > 1 ? 's' : ''}.`, url: '/gestion#reglages' }, originOf(req)).catch(() => 0);
+        await setSession(u.id);
+        return ok({ role: u.role, recoveryLeft: left });
+      }
     }
     await setSession(u.id);
     return ok({ role: u.role });
@@ -83,22 +108,25 @@ export const POST = guard(async (req) => {
     if (!token) throw new UserError('Lien invalide.');
     if (identifier.length < 6) throw new UserError('Indiquez votre numéro de téléphone ou votre e-mail.');
     checkNewPassword(password);
-    const u = await one<any>('select id, role from users where invite_token=$1 and active', [token]);
+    const u = await one<any>('select id, role, org_id, name, invite_expires from users where invite_token=$1 and active', [token]);
     if (!u) throw new UserError('Ce lien a déjà servi ou a été remplacé. Demandez un nouveau lien à votre responsable.');
+    if (u.invite_expires && new Date(u.invite_expires) < new Date()) throw new UserError('Ce lien a expiré (valable 7 jours). Demandez un nouveau lien à la direction.');
     if (await one('select 1 from users where identifier=$1 and id<>$2', [identifier, u.id]))
       throw new UserError('Cet identifiant est déjà utilisé par un autre compte.');
-    await one('update users set identifier=$1, password_hash=$2, invite_token=null where id=$3 returning id',
-      [identifier, hashPassword(password), u.id]);
+    // Un seul usage : le lien est effacé dès que l'accès est créé.
+    await one('update users set identifier=$1, password_hash=$2, invite_token=null, invite_expires=null where id=$3 and invite_token=$4 returning id',
+      [identifier, hashPassword(password), u.id, token]);
+    if (u.role === 'manager') await q(`insert into planning_audit(org_id, actor_id, event_type, summary) values ($1, $2, 'access-accepted', $3)`, [u.org_id, u.id, `Accès activé · ${u.name}`]).catch(() => 0);
     await q('delete from join_requests where identifier = $1', [identifier]);
     await setSession(u.id);
     return ok({ role: u.role });
   }
 
-  if (action === 'totp-start' || action === 'totp-enable' || action === 'totp-disable') {
+  if (action === 'totp-start' || action === 'totp-enable' || action === 'totp-disable' || action === 'totp-recovery') {
     // Double authentification du compte connecté (direction et managers) : on scanne un QR code, puis on confirme avec un code.
     const me = await currentUser();
     if (!me) throw new UserError('Connectez-vous.');
-    const row = await one<{ identifier: string | null; totp_secret: string | null; totp_on: boolean }>('select identifier, totp_secret, totp_on from users where id = $1', [me.id]);
+    const row = await one<{ id: string; identifier: string | null; totp_secret: string | null; totp_on: boolean; totp_recovery: string[] }>('select id, identifier, totp_secret, totp_on, totp_recovery from users where id = $1', [me.id]);
     if (action === 'totp-start') {
       if (row?.totp_on) throw new UserError('La double authentification est déjà active.');
       const secret = newSecret();
@@ -107,10 +135,22 @@ export const POST = guard(async (req) => {
       const svg = await QRCode.toString(url, { type: 'svg', margin: 1, width: 200, color: { dark: '#0d0c0a', light: '#ffffff' } });
       return ok({ secret: secret.replace(/(.{4})/g, '$1 ').trim(), svg, url });
     }
-    if (!checkCode(row?.totp_secret || null, b.code)) throw new UserError('Code incorrect : tapez le code à 6 chiffres affiché en ce moment dans l’application.');
-    if (action === 'totp-enable') await q('update users set totp_on = true where id = $1', [me.id]);
-    else await q('update users set totp_on = false, totp_secret = null where id = $1', [me.id]);
-    return ok({ on: action === 'totp-enable' });
+    if (action === 'totp-enable') {
+      if (!checkCode(row?.totp_secret || null, b.code)) throw new UserError('Code incorrect : tapez le code à 6 chiffres affiché en ce moment dans l’application.');
+      const codes = newRecoveryCodes();
+      await q('update users set totp_on = true, totp_recovery = $2 where id = $1', [me.id, codes.map(hashRecovery)]);
+      return ok({ on: true, codes });
+    }
+    if (!row?.totp_on) throw new UserError('La double authentification n’est pas active.');
+    // Désactiver ou refaire ses codes de secours : avec le code de l'application (ou un code de secours).
+    if (!(await secondFactor(row, b.code))) throw new UserError('Code incorrect : tapez le code à 6 chiffres de l’application (ou un code de secours).');
+    if (action === 'totp-recovery') {
+      const codes = newRecoveryCodes();
+      await q('update users set totp_recovery = $2 where id = $1', [me.id, codes.map(hashRecovery)]);
+      return ok({ codes });
+    }
+    await q(`update users set totp_on = false, totp_secret = null, totp_recovery = '{}' where id = $1`, [me.id]);
+    return ok({ on: false });
   }
 
   throw new UserError('Action inconnue.');

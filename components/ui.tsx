@@ -12,7 +12,8 @@ export async function api(path: string, data?: any) {
     ? { cache: 'no-store' }
     : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
   const j = await r.json().catch(() => ({ error: 'Connexion impossible, vérifiez le réseau.' }));
-  if (r.status === 401 && typeof window !== 'undefined') { window.location.href = '/connexion'; }
+  // Session finie (déconnecté ailleurs, compte retiré…) : on efface aussi ce que le téléphone garde pour le mode hors connexion.
+  if (r.status === 401 && typeof window !== 'undefined') { await clearOffline(); window.location.href = '/connexion'; }
   if (!r.ok) throw new ApiError(j.error || 'Erreur', r.status);
   return j;
 }
@@ -70,6 +71,7 @@ export async function clearOffline() {
     navigator.serviceWorker?.controller?.postMessage('clear');
     if ('caches' in window) for (const k of await caches.keys()) if (k.startsWith('releve-')) await caches.delete(k);
     localStorage.removeItem('releve-sync');
+    localStorage.removeItem('releve-user');
   } catch { /* rien à effacer */ }
 }
 

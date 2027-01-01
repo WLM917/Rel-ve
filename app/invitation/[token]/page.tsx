@@ -8,8 +8,17 @@ export const dynamic = 'force-dynamic';
 
 export default async function Page({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const u = await one<{ name: string; org: string; role: string; access: string | null }>(
-    `select u.name, u.role, u.access, o.name as org from users u join orgs o on o.id = u.org_id where u.invite_token = $1 and u.active`, [String(token).slice(0, 64)]);
+  const u = await one<{ name: string; org: string; role: string; access: string | null; expired: boolean }>(
+    `select u.name, u.role, u.access, o.name as org, coalesce(u.invite_expires < now(), false) as expired
+       from users u join orgs o on o.id = u.org_id where u.invite_token = $1 and u.active`, [String(token).slice(0, 64)]);
+  if (u?.expired) {
+    return (
+      <AuthShell title="Lien expiré" sub="Un lien d’accès à la direction est valable 7 jours.">
+        <p className="soft" style={{ margin: 0 }}>Demandez un nouveau lien à la direction de {u.org} (Équipe → Direction → Nouveau lien).</p>
+        <Link className="btn gold" href="/connexion">Se connecter</Link>
+      </AuthShell>
+    );
+  }
   if (!u) {
     return (
       <AuthShell title="Lien expiré" sub="Ce lien a déjà servi ou a été remplacé.">

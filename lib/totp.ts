@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
 
 // Double authentification : codes à 6 chiffres qui changent toutes les 30 secondes (RFC 6238),
 // lus par une application d'authentification (Google Authenticator, Microsoft Authenticator, 1Password…).
@@ -50,3 +50,16 @@ export function checkCode(secret: string | null, code: unknown, now = Date.now()
 
 export const otpauthUrl = (secret: string, account: string) =>
   `otpauth://totp/${encodeURIComponent(`Relève:${account}`)}?secret=${secret}&issuer=${encodeURIComponent('Relève')}&algorithm=SHA1&digits=6&period=30`;
+
+// Codes de secours : 10 codes à usage unique (ex. K7QF-2M9X), pour se connecter sans le téléphone.
+// On ne garde que leur empreinte : même la base de données ne les contient pas en clair.
+const SAFE = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const normRecovery = (code: unknown) => String(code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+export const hashRecovery = (code: string) => createHash('sha256').update(`releve-secours:${normRecovery(code)}`).digest('hex');
+export function newRecoveryCodes(n = 10) {
+  return Array.from({ length: n }, () => {
+    const b = randomBytes(8);
+    const s = [...b].map((x) => SAFE[x % SAFE.length]).join('');
+    return `${s.slice(0, 4)}-${s.slice(4)}`;
+  });
+}

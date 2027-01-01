@@ -15,9 +15,25 @@ const ts = (v: unknown) => (v ? (() => { const p = parisParts(new Date(v as stri
 const safe = (s: string) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '_').replace(/_+/g, '_').slice(0, 60) || 'fichier';
 const yes = (b: unknown) => (b ? 'oui' : 'non');
 
+const page = (status: number, text: string) => new Response(
+  `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Relève</title>
+   <body style="font:16px system-ui;background:#0d0c0a;color:#eee;padding:32px"><p>${text}</p><p><a style="color:#e2b85c" href="/gestion#reglages">Retour aux réglages</a></p></body></html>`,
+  { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+
+// Le téléchargement se fait depuis Réglages → Sécurité, avec un mot de passe pour chiffrer le fichier.
 export async function GET() {
+  return page(405, 'Pour télécharger toutes vos données, choisissez un mot de passe dans Réglages → Sécurité.');
+}
+
+export async function POST(req: Request) {
+  // Seulement depuis Relève (pas un formulaire d'un autre site).
+  const origin = req.headers.get('origin'), host = req.headers.get('x-forwarded-host') || req.headers.get('host');
+  if (origin && host && new URL(origin).host !== host) return page(403, 'Demande refusée.');
   const u = await currentUser().catch(() => null);
-  if (!u || u.role !== 'manager' || !can.settings(accessOf(u))) return new Response("Réservé à la direction de l'établissement.", { status: 401 });
+  if (!u || u.role !== 'manager' || !can.settings(accessOf(u))) return page(401, "Réservé à la direction de l'établissement.");
+  const form = await req.formData().catch(() => null);
+  const password = String(form?.get('password') || '');
+  if (password.length < 8 || password.length > 128) return page(400, 'Choisissez un mot de passe de 8 caractères au moins pour chiffrer le fichier.');
   const org = u.org_id;
   const o = await one<any>('select id, name, kind, city, address, postcode, convention, created_at, legal from orgs where id = $1', [org]);
   const people = await q<any>(
@@ -86,7 +102,7 @@ export async function GET() {
     { name: 'chiffre-affaires.csv', data: csv(['Jour', 'Prévu (€)', 'Réalisé (€)'], revenue.map((x) => [x.day, x.forecast ?? '', x.actual ?? ''])) },
   ];
   // Les documents des salariés : joints tant que le fichier reste sous la limite, sinon listés seulement.
-  let size = zip(files).length;
+  let size = zip(files, new Date(), password).length;
   const docRows: unknown[][] = [];
   for (const d of docs) {
     const path = `documents/${safe(who(d.user_id))}/${safe(d.name)}`;
@@ -99,7 +115,8 @@ export async function GET() {
   }
   files.push({ name: 'documents.csv', data: csv(['Salarié', 'Type', 'Nom', 'Taille (Ko)', 'Ajouté le', 'Dans ce fichier'], docRows) });
   files.unshift({ name: 'LISEZMOI.txt', data:
-    `Données de ${o.name}, exportées de Relève le ${ts(new Date())} par ${u.name}.\r\n\r\n` +
+    `Données de ${o.name}, exportées de Relève le ${ts(new Date())} par ${u.name}.\r\n` +
+    `Seulement cet établissement. Fichier chiffré (AES-256) avec le mot de passe choisi au téléchargement.\r\n\r\n` +
     `Les fichiers .csv s'ouvrent dans Excel (séparateur point-virgule, accents en UTF-8).\r\n` +
     `Heures en décimal (7,5 = 7 h 30). Dates au format AAAA-MM-JJ, heures de Paris.\r\n\r\n` +
     `equipe.csv : toutes les personnes, y compris celles qui ont quitté l'équipe.\r\n` +
@@ -107,14 +124,14 @@ export async function GET() {
     `contrats/ : le texte de chaque contrat ; contrats.csv dit qui l'a signé et quand.\r\n` +
     `documents/ : les documents des dossiers salariés (documents.csv dit lesquels sont joints).\r\n` +
     `historique.csv : les changements de planning, d'accès et de clôture ; consultations-dossiers.csv : qui a ouvert quel dossier.\r\n` });
-  const body = zip(files);
+  const body = zip(files, new Date(), password);
   await q('insert into access_log(org_id, actor_id, target_user_id, kind, detail) values ($1, $2, null, $3, $4)', [org, u.id, 'export', `${files.length} fichiers`]).catch(() => 0);
   await q(`insert into planning_audit(org_id, actor_id, event_type, summary, after_value) values ($1, $2, 'data-export', $3, $4)`,
     [org, u.id, 'Export de toutes les données', `${files.length} fichiers, ${Math.round(body.length / 1024)} Ko`]).catch(() => 0);
   return new Response(new Uint8Array(body), {
     headers: {
       'content-type': 'application/zip', 'cache-control': 'private, no-store',
-      'content-disposition': `attachment; filename="releve-${safe(o.name)}-${today()}.zip"`,
+      'content-disposition': `attachment; filename="releve-${safe(o.name)}-${today()}-chiffre.zip"`,
     },
   });
 }

@@ -22,8 +22,8 @@ const GUIDES: Guide[] = [
       ['Clôturer le mois', 'Heures → Clôture du mois : Relève vérifie les départs non badgés, les horaires sans pointage, les heures anormales, les demandes sans réponse, les heures non validées et les changements pas publiés. Une fois clôturé, le mois ne change plus. Pour corriger, « Rouvrir » avec un motif : il reste dans l’historique.'],
       ['Rapports et export paie', 'Heures → Rapports : heures par salarié, par poste, heures sup, absences, effectifs, étages, historique. Export en Excel, CSV ou impression PDF. « Export paie du mois » prépare le fichier pour le comptable.'],
       ['Plusieurs établissements', 'Réglages → Mes établissements → ajouter. Passez de l’un à l’autre en haut à droite. Pilotage → « Vos établissements » compare effectif, heures, masse salariale, heures sup et absences.'],
-      ['Donner un accès à la RH, à la comptabilité ou à un directeur', 'Équipe → Direction → « Donner un accès » : choisissez le type d’accès, copiez le lien et envoyez-le. La RH voit l’équipe et les dossiers sans modifier le planning ; la comptabilité voit les heures, la clôture et les coûts, pas les dossiers.'],
-      ['Sécuriser le compte', 'Réglages → Sécurité : activez la double authentification (un code à 6 chiffres en plus du mot de passe). « Télécharger toutes nos données » donne un fichier .zip avec tout ce qui est dans Relève.'],
+      ['Donner un accès à la RH, à la comptabilité ou à un directeur', 'Équipe → Direction → « Donner un accès » : choisissez le type d’accès, copiez le lien et envoyez-le. Le lien est valable 7 jours et ne sert qu’une fois ; tant qu’il n’a pas servi, « Annuler l’invitation » le rend inutilisable. La RH voit l’équipe et les dossiers sans modifier le planning ; la comptabilité voit les heures, la clôture et les coûts, pas les dossiers.'],
+      ['Sécuriser le compte', 'Réglages → Sécurité : activez la double authentification (un code à 6 chiffres en plus du mot de passe) et gardez vos 10 codes de secours hors du téléphone. « Télécharger toutes nos données » donne un fichier .zip chiffré avec le mot de passe que vous choisissez (à ouvrir avec 7-Zip, Keka ou The Unarchiver).'],
     ],
   },
   {
@@ -38,7 +38,7 @@ const GUIDES: Guide[] = [
   {
     id: 'salarie', title: 'Salarié', who: 'Tout le monde dans l’équipe',
     items: [
-      ['Voir mon planning', 'Ouvrez Relève : Accueil montre aujourd’hui et le prochain service, Planning la semaine. Sans réseau, le dernier planning ouvert reste affiché.'],
+      ['Voir mon planning', 'Ouvrez Relève : Accueil montre aujourd’hui et le prochain service, Planning la semaine. Sans réseau, le dernier planning ouvert reste affiché (14 jours au plus). Il est effacé du téléphone quand vous vous déconnectez ou quand quelqu’un d’autre se connecte dessus.'],
       ['Être prévenu', 'Profil → « Activer les notifications ». Sur iPhone : d’abord Partager → « Sur l’écran d’accueil », puis ouvrez Relève depuis l’écran d’accueil.'],
       ['Pointer', 'Sur la tablette de la badgeuse, tapez votre code à 4 chiffres (Profil le rappelle) : arrivée, pause, départ.'],
       ['Demander une absence', 'Planning → « Demander une absence » : congés, RTT, arrêt maladie… Votre responsable répond dans l’appli.'],
@@ -59,9 +59,9 @@ const GUIDES: Guide[] = [
 
 const FAQ: [string, string][] = [
   ['J’ai oublié mon mot de passe', 'Employé ou manager : demandez un nouveau lien à votre responsable (Équipe → Nouveau lien). Direction, RH, comptabilité : un autre compte de la direction peut vous envoyer un nouveau lien (Équipe → Direction). Sinon, signalez-le ci-dessous.'],
-  ['J’ai perdu le téléphone de la double authentification', 'Un autre compte de la direction peut la désactiver pour vous (Équipe → Direction). Vous pourrez la réactiver avec votre nouveau téléphone.'],
+  ['J’ai perdu le téléphone de la double authentification', 'Connectez-vous avec un de vos codes de secours (chacun sert une fois), puis réactivez la double authentification avec votre nouveau téléphone. Plus de codes : un autre compte de la direction peut la désactiver pour vous (Équipe → Direction), avec son propre mot de passe, après avoir vérifié que c’est bien vous ; vous êtes prévenu. Seul compte de la direction : signalez-le ci-dessous, le support vérifiera votre identité avant toute action.'],
   ['Les notifications n’arrivent pas', 'Vérifiez Profil → notifications activées. Sur iPhone, Relève doit être ouvert depuis l’écran d’accueil (iOS 16.4 ou plus récent).'],
-  ['Comment récupérer nos données ?', 'Réglages → Sécurité → « Télécharger toutes nos données » (direction) : un fichier .zip avec l’équipe, le planning, les pointages, les absences, les contrats, les documents et l’historique, lisible dans Excel.'],
+  ['Comment récupérer nos données ?', 'Réglages → Sécurité → « Télécharger toutes nos données » (direction de l’établissement) : un fichier .zip chiffré avec l’équipe, le planning, les pointages, les absences, les contrats, les documents et l’historique de cet établissement seulement, lisible dans Excel une fois ouvert avec le mot de passe choisi.'],
   ['Qui voit quoi ?', 'Chaque salarié voit seulement son planning publié, ses heures et son dossier. Un manager voit les postes qui lui sont confiés. La direction voit tout son établissement ; un administrateur voit tous ses établissements. Chaque ouverture d’un dossier salarié est notée.'],
 ];
 

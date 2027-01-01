@@ -3,9 +3,10 @@ import { FREE_PHASE, PLANS, rangeLabel } from '@/lib/plans';
 import { AddressField, type Place } from './AddressField';
 import { ACTIVITIES } from '@/lib/activity';
 import { useState } from 'react';
-import { api, useAction } from './ui';
+import { api, clearOffline, useAction } from './ui';
 
-const go = (role: string) => { window.location.href = role === 'manager' ? '/gestion' : '/espace'; };
+// À chaque connexion, on efface ce qu'un autre compte aurait laissé sur cet appareil pour le mode hors connexion.
+const go = async (role: string) => { await clearOffline(); window.location.href = role === 'manager' ? '/gestion' : '/espace'; };
 
 export function LoginForm() {
   const [identifier, setId] = useState('');
@@ -17,7 +18,7 @@ export function LoginForm() {
     <form className="stack" onSubmit={(e) => { e.preventDefault(); a.run(async () => {
       const r = await api('/api/auth', { action: 'login', identifier, password, code: code || '' });
       if (r.code) { setCode(''); return; }
-      go(r.role);
+      await go(r.role);
     }); }}>
       <label className="field" htmlFor="li-id">Téléphone ou e-mail
         <input id="li-id" className="input" autoComplete="username" value={identifier} onChange={(e) => setId(e.target.value)} required />
@@ -27,9 +28,9 @@ export function LoginForm() {
       </label>
       {code !== null && (
         <label className="field" htmlFor="li-code">Code de votre application d’authentification (6 chiffres)
-          <input id="li-code" className="input" inputMode="numeric" autoComplete="one-time-code" autoFocus maxLength={7} value={code}
-            onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, ''))} required style={{ letterSpacing: 4, fontSize: 22 }} />
-          <span className="mute small" style={{ fontWeight: 400 }}>Ouvrez l’application (Google Authenticator, Microsoft Authenticator…) et tapez le code « Relève ». Téléphone perdu : demandez à la direction de désactiver la double authentification de votre compte.</span>
+          <input id="li-code" className="input" autoComplete="one-time-code" autoFocus maxLength={10} value={code}
+            onChange={(e) => setCode(e.target.value.replace(/[^\dA-Za-z -]/g, ''))} required style={{ letterSpacing: 4, fontSize: 22 }} />
+          <span className="mute small" style={{ fontWeight: 400 }}>Ouvrez l’application (Google Authenticator, Microsoft Authenticator…) et tapez le code « Relève ». Téléphone perdu : tapez un de vos codes de secours (ex. K7QF-2M9X). Plus de codes : demandez à la direction de désactiver la double authentification de votre compte.</span>
         </label>
       )}
       <div className="err" role="alert">{a.err}</div>

@@ -234,7 +234,9 @@ function Person({ p, ctx, origin, fresh, reload }: any) {
 function DirectionCard({ d, me, origin, reload }: any) {
   const [edit, setEdit] = useState(false);
   const [confirm, setConfirm] = useState('');
+  const [pw, setPw] = useState('');
   const [link, setLink] = useState(d.invite ? `${origin}/invitation/${d.invite}` : '');
+  const until = (x: string) => new Date(x).toLocaleString('fr-FR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   const a = useAction();
   const canEdit = me.owner && !d.me && (d.access !== 'admin' || me.admin);
   const choices: Access[] = me.admin ? ['admin', 'director', 'rh', 'accountant'] : ['director', 'rh', 'accountant'];
@@ -244,18 +246,20 @@ function DirectionCard({ d, me, origin, reload }: any) {
         <div><h3>{d.name}{d.me ? ' (vous)' : ''}</h3><div className="mute small">{d.label}{d.orgs > 1 ? ` · ${d.orgs} établissements` : ''}{d.totp ? ' · double authentification' : ''}</div></div>
         <span className="pill gold">{d.access === 'rh' ? 'RH' : d.access === 'accountant' ? 'Compta' : 'Direction'}</span>
       </div>
-      {!d.activated && link && (
+      {!d.activated && (d.expired && !link ? (
+        <div className="small warn">Lien expiré sans avoir servi. Créez un nouveau lien, ou annulez l’invitation.</div>
+      ) : link ? (
         <div className="stack" style={{ gap: 6 }}>
-          <div className="small warn">Pas encore connecté : envoyez-lui son lien.</div>
+          <div className="small warn">Pas encore connecté : envoyez-lui son lien{d.expires ? `, valable jusqu’au ${until(d.expires)}` : ''}. Il ne sert qu’une fois.</div>
           <div className="row"><CopyButton text={link} label="Copier le lien" className="btn gold small" /></div>
         </div>
-      )}
+      ) : null)}
       {canEdit && !edit && !confirm && (
         <div className="row">
           <button className="btn small" onClick={() => setEdit(true)}>Changer l’accès</button>
           <button className="btn small" onClick={() => setConfirm('link')}>Nouveau lien</button>
           {d.totp && <button className="btn small" onClick={() => setConfirm('2fa')}>Désactiver la double authentification</button>}
-          <button className="btn small danger" onClick={() => setConfirm('remove')}>Retirer l’accès</button>
+          <button className="btn small danger" onClick={() => setConfirm('remove')}>{d.activated ? 'Retirer l’accès' : 'Annuler l’invitation'}</button>
         </div>
       )}
       {edit && (
@@ -271,16 +275,19 @@ function DirectionCard({ d, me, origin, reload }: any) {
       )}
       {confirm && (
         <div className="card line stack" style={{ gap: 8 }}>
-          <div className="soft small">{confirm === 'remove' ? 'Cette personne ne pourra plus se connecter à cet établissement.'
-            : confirm === 'link' ? 'Son mot de passe actuel ne marchera plus : elle en crée un nouveau avec ce lien (et réactive sa double authentification si besoin).'
-            : 'Pour un téléphone perdu : elle se connectera avec son seul mot de passe, puis pourra la réactiver dans Réglages.'}</div>
+          <div className="soft small">{confirm === 'remove' ? (d.activated ? 'Cette personne ne pourra plus se connecter à cet établissement.' : 'Le lien ne marchera plus.')
+            : confirm === 'link' ? 'Son mot de passe actuel ne marchera plus : elle en crée un nouveau avec ce lien (valable 7 jours, un seul usage), et réactive sa double authentification.'
+            : 'Pour un téléphone perdu, après avoir vérifié que c’est bien elle qui le demande : elle se connectera avec son seul mot de passe, puis la réactivera dans Réglages. Elle est prévenue.'}</div>
+          {confirm !== 'remove' && (
+            <input className="input" type="password" autoComplete="current-password" placeholder="Votre mot de passe, pour confirmer" value={pw} onChange={(e) => setPw(e.target.value)} style={{ maxWidth: 300 }} />
+          )}
           <div className="row">
             <button className="btn small danger" disabled={a.busy} onClick={() => a.run(async () => {
-              const r = await api('/api/manager', { action: confirm === 'remove' ? 'access-remove' : confirm === 'link' ? 'access-link' : 'access-2fa-off', id: d.id });
+              const r = await api('/api/manager', { action: confirm === 'remove' ? 'access-remove' : confirm === 'link' ? 'access-link' : 'access-2fa-off', id: d.id, password: pw });
               if (r.token) setLink(`${origin}/invitation/${r.token}`);
-              setConfirm(''); await reload();
+              setConfirm(''); setPw(''); await reload();
             })}>Confirmer</button>
-            <button className="btn small" onClick={() => setConfirm('')}>Annuler</button>
+            <button className="btn small" onClick={() => { setConfirm(''); setPw(''); }}>Annuler</button>
           </div>
         </div>
       )}
@@ -301,7 +308,7 @@ function AccessInvite({ me, origin, reload }: any) {
   if (link) return (
     <div className="card line stack" style={{ gap: 8, borderColor: 'var(--gold)' }}>
       <b>Accès créé pour {name}</b>
-      <div className="soft small">Envoyez-lui ce lien : elle choisit son identifiant et son mot de passe, puis arrive dans l’espace de direction avec l’accès « {ACCESS_LABEL[access]} ».</div>
+      <div className="soft small">Envoyez-lui ce lien : elle choisit son identifiant et son mot de passe, puis arrive dans l’espace de direction avec l’accès « {ACCESS_LABEL[access]} ». Le lien est valable 7 jours et ne sert qu’une fois.</div>
       <div className="row"><CopyButton text={link} label="Copier le lien" className="btn gold small" /><button className="btn small" onClick={() => { setLink(''); setName(''); setOpen(false); }}>Fermer</button></div>
     </div>
   );

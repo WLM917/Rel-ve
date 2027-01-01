@@ -26,16 +26,26 @@ export function Settings() {
   );
 }
 
-/** Sécurité : double authentification, export de toutes les données, journal des consultations des dossiers. */
+/** Sécurité : double authentification (et codes de secours), export chiffré de toutes les données, journal des consultations. */
 function Security({ me, reload }: { me: any; reload: () => Promise<void> }) {
   const [setup, setSetup] = useState<any>(null);
-  const [off, setOff] = useState(false);
+  const [mode, setMode] = useState<'' | 'off' | 'codes'>('');
   const [code, setCode] = useState('');
+  const [codes, setCodes] = useState<string[] | null>(null);
   const [log, setLog] = useState<any>(null);
   const [msg, setMsg] = useState('');
+  const [zipPw, setZipPw] = useState('');
+  const [zipPw2, setZipPw2] = useState('');
   const a = useAction();
   const from = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10), to = new Date().toISOString().slice(0, 10);
   useEffect(() => { api(`/api/manager?view=report&kind=access&from=${from}&to=${to}`).then(setLog).catch(() => setLog({ rows: [] })); }, []);
+  const six = code.replace(/[^\dA-Za-z]/g, '').length >= 6;
+  const codesText = (list: string[]) => `Relève · codes de secours de ${me.name || 'votre compte'}\nChaque code sert une seule fois, à la place du code de l’application.\n\n${list.join('\n')}\n`;
+  const saveCodes = (list: string[]) => {
+    const url = URL.createObjectURL(new Blob([codesText(list)], { type: 'text/plain;charset=utf-8' }));
+    const el = document.createElement('a'); el.href = url; el.download = 'releve-codes-de-secours.txt'; el.click(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+  const pwOk = zipPw.length >= 8 && zipPw === zipPw2;
   return (
     <div className="card stack" style={{ gap: 14 }}>
       <h3>Sécurité</h3>
@@ -43,6 +53,18 @@ function Security({ me, reload }: { me: any; reload: () => Promise<void> }) {
         <b>Double authentification {me.totp ? <span className="pill gold" style={{ marginLeft: 6 }}>Active</span> : null}</b>
         <div className="soft small">En plus du mot de passe, un code à 6 chiffres donné par une application sur votre téléphone (Google Authenticator, Microsoft Authenticator, 1Password…). Même si quelqu’un trouve votre mot de passe, il ne peut pas entrer.</div>
         {msg && <div className="note small" role="status">{msg}</div>}
+        {codes && (
+          <div className="card line stack" style={{ gap: 10, borderColor: 'var(--gold)' }}>
+            <b>Vos 10 codes de secours</b>
+            <div className="soft small">Si vous perdez votre téléphone, chaque code permet de vous connecter une fois, à la place du code de l’application. Gardez-les hors du téléphone (imprimés, ou dans un gestionnaire de mots de passe). Ils ne seront plus jamais affichés.</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, max-content)', gap: '6px 28px', font: '500 18px ui-monospace, monospace', letterSpacing: 1 }}>{codes.map((c) => <span key={c}>{c}</span>)}</div>
+            <div className="row" style={{ gap: 8 }}>
+              <CopyButton text={codesText(codes)} label="Copier les codes" className="btn small" />
+              <button type="button" className="btn small" onClick={() => saveCodes(codes)}>Télécharger (.txt)</button>
+              <button type="button" className="btn gold small" onClick={() => setCodes(null)}>J’ai gardé mes codes</button>
+            </div>
+          </div>
+        )}
         {!me.totp && !setup && <div><button type="button" className="btn gold small" disabled={a.busy} onClick={() => a.run(async () => { setSetup(await api('/api/auth', { action: 'totp-start' })); setMsg(''); })}>Activer la double authentification</button></div>}
         {setup && (
           <div className="card line stack" style={{ gap: 10 }}>
@@ -53,31 +75,59 @@ function Security({ me, reload }: { me: any; reload: () => Promise<void> }) {
               <input className="input" inputMode="numeric" autoComplete="one-time-code" maxLength={7} value={code} onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, ''))} style={{ maxWidth: 180, letterSpacing: 4, fontSize: 20 }} />
             </label>
             <div className="row" style={{ gap: 8 }}>
-              <button type="button" className="btn gold small" disabled={a.busy || code.replace(/\D/g, '').length !== 6} onClick={() => a.run(async () => { await api('/api/auth', { action: 'totp-enable', code }); setSetup(null); setCode(''); setMsg('Double authentification activée : le code sera demandé à chaque connexion.'); await reload(); })}>Activer</button>
+              <button type="button" className="btn gold small" disabled={a.busy || code.replace(/\D/g, '').length !== 6} onClick={() => a.run(async () => {
+                const r = await api('/api/auth', { action: 'totp-enable', code }); setSetup(null); setCode(''); setCodes(r.codes);
+                setMsg('Double authentification activée : le code sera demandé à chaque connexion.'); await reload();
+              })}>Activer</button>
               <button type="button" className="btn small" onClick={() => { setSetup(null); setCode(''); }}>Annuler</button>
             </div>
           </div>
         )}
-        {me.totp && !off && <div><button type="button" className="btn small" onClick={() => setOff(true)}>Désactiver</button></div>}
-        {me.totp && off && (
-          <div className="row" style={{ gap: 8 }}>
-            <input className="input" inputMode="numeric" placeholder="Code à 6 chiffres" maxLength={7} value={code} onChange={(e) => setCode(e.target.value.replace(/[^\d ]/g, ''))} style={{ maxWidth: 180 }} />
-            <button type="button" className="btn small danger" disabled={a.busy || code.replace(/\D/g, '').length !== 6} onClick={() => a.run(async () => { await api('/api/auth', { action: 'totp-disable', code }); setOff(false); setCode(''); setMsg('Double authentification désactivée.'); await reload(); })}>Désactiver</button>
-            <button type="button" className="btn small" onClick={() => { setOff(false); setCode(''); }}>Annuler</button>
+        {me.totp && !mode && (
+          <>
+            <div className="small soft">Codes de secours restants : <b style={{ color: me.recovery <= 2 ? 'var(--warn)' : undefined }}>{me.recovery}</b>{me.recovery <= 2 ? ' — refaites-en avant d’en manquer.' : ''}</div>
+            <div className="row" style={{ gap: 8 }}>
+              <button type="button" className="btn small" onClick={() => { setMode('codes'); setCode(''); }}>Refaire mes codes de secours</button>
+              <button type="button" className="btn small" onClick={() => { setMode('off'); setCode(''); }}>Désactiver</button>
+            </div>
+          </>
+        )}
+        {me.totp && mode && (
+          <div className="stack" style={{ gap: 6 }}>
+            <div className="small soft">{mode === 'codes' ? 'Les anciens codes ne marcheront plus.' : 'Le code ne sera plus demandé à la connexion.'} Confirmez avec le code de l’application (ou un code de secours) :</div>
+            <div className="row" style={{ gap: 8 }}>
+              <input className="input" autoComplete="one-time-code" placeholder="Code" maxLength={10} value={code} onChange={(e) => setCode(e.target.value)} style={{ maxWidth: 180 }} />
+              <button type="button" className={mode === 'off' ? 'btn small danger' : 'btn gold small'} disabled={a.busy || !six} onClick={() => a.run(async () => {
+                const r = await api('/api/auth', { action: mode === 'off' ? 'totp-disable' : 'totp-recovery', code });
+                if (r.codes) setCodes(r.codes);
+                setMsg(mode === 'off' ? 'Double authentification désactivée.' : 'Nouveaux codes de secours : les anciens ne marchent plus.');
+                setMode(''); setCode(''); await reload();
+              })}>{mode === 'off' ? 'Désactiver' : 'Refaire les codes'}</button>
+              <button type="button" className="btn small" onClick={() => { setMode(''); setCode(''); }}>Annuler</button>
+            </div>
           </div>
         )}
+        <div className="mute small">Téléphone perdu et plus de codes de secours : un autre compte de la direction peut désactiver votre double authentification (Équipe → Direction), après avoir vérifié que c’est bien vous ; vous êtes prévenu.</div>
       </div>
-      <div className="stack" style={{ gap: 8, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
+      <form className="stack" style={{ gap: 8, borderTop: '1px solid var(--line)', paddingTop: 12 }} method="post" action="/api/manager/archive"
+        onSubmit={(e) => { if (!pwOk) e.preventDefault(); else setTimeout(() => { setZipPw(''); setZipPw2(''); }, 500); }}>
         <b>Toutes vos données</b>
-        <div className="soft small">Un fichier .zip avec l’équipe, le planning, les pointages, les absences, les contrats, les documents, les messages et l’historique, en fichiers lisibles dans Excel. Pour garder une copie, ou si vous quittez Relève.</div>
-        <div><a className="btn small" href="/api/manager/archive" download>Télécharger toutes nos données</a></div>
-      </div>
+        <div className="soft small">Un fichier .zip avec l’équipe, le planning, les pointages, les absences, les contrats, les documents, les messages et l’historique de cet établissement, lisibles dans Excel. Pour garder une copie, ou si vous quittez Relève.</div>
+        <div className="soft small">Il contient des données personnelles : il est <b>chiffré avec un mot de passe</b> que vous choisissez. Sans lui, un fichier transféré ou oublié reste illisible. Pour l’ouvrir : 7-Zip (Windows), Keka ou The Unarchiver (Mac).</div>
+        <div className="row" style={{ gap: 8 }}>
+          <input className="input" name="password" type="password" autoComplete="new-password" placeholder="Mot de passe du fichier (8 caractères au moins)" value={zipPw} onChange={(e) => setZipPw(e.target.value)} style={{ flex: '1 1 220px' }} />
+          <input className="input" type="password" autoComplete="new-password" placeholder="Le même, pour vérifier" value={zipPw2} onChange={(e) => setZipPw2(e.target.value)} style={{ flex: '1 1 220px' }} />
+        </div>
+        {zipPw2 && zipPw !== zipPw2 && <div className="small warn">Les deux mots de passe ne sont pas les mêmes.</div>}
+        <div><button className="btn small" disabled={!pwOk}>Télécharger toutes nos données</button></div>
+        <div className="mute small">Notez ce mot de passe : Relève ne le garde pas. Chaque téléchargement est noté dans l’historique.</div>
+      </form>
       <div className="stack" style={{ gap: 8, borderTop: '1px solid var(--line)', paddingTop: 12 }}>
         <b>Consultations des dossiers salariés (30 derniers jours)</b>
         <div className="soft small">Chaque ouverture d’un dossier, d’un document ou d’un contrat est notée, avec qui et quand. Rapport complet et export : Heures → Rapports.</div>
         {!log ? <div className="mute small">Chargement…</div> : !log.rows?.length ? <div className="mute small">Aucune consultation ces 30 derniers jours.</div> : (
           <div className="stack small" style={{ gap: 3 }}>
-            {log.rows.slice(0, 12).map((r: any, i: number) => <div key={i} className="soft">{r[0]} · <b>{r[1]}</b> · {r[3].toLowerCase()} de {r[2] || '—'}{r[4] ? ` (${r[4]})` : ''}</div>)}
+            {log.rows.slice(0, 12).map((r: any, i: number) => <div key={i} className="soft">{r[0]} · <b>{r[1]}</b> · {r[3].toLowerCase()}{r[2] ? ` de ${r[2]}` : ''}{r[4] ? ` (${r[4]})` : ''}</div>)}
             {log.rows.length > 12 && <div className="mute">… et {log.rows.length - 12} autres</div>}
           </div>
         )}

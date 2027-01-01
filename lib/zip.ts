@@ -1,3 +1,4 @@
+import { createCipheriv, createHmac, pbkdf2Sync, randomBytes } from 'crypto';
 import { deflateRawSync } from 'zlib';
 
 // Un fichier .zip simple (plusieurs fichiers, compressés), pour « Télécharger toutes nos données ».
@@ -23,7 +24,26 @@ function dosTime(d: Date) {
   return { time, date };
 }
 
-export function zip(files: { name: string; data: Buffer | string }[], when = new Date()) {
+// Chiffrement AES-256 du format WinZip (AE-2), lu par 7-Zip, Keka, The Unarchiver, WinZip, WinRAR :
+// clés tirées du mot de passe (PBKDF2-SHA1, sel aléatoire par fichier), AES en mode compteur, empreinte HMAC-SHA1 pour vérifier.
+function aes(data: Buffer, password: string) {
+  const salt = randomBytes(16);
+  const k = pbkdf2Sync(Buffer.from(password, 'utf8'), salt, 1000, 66, 'sha1');
+  const key = k.subarray(0, 32), macKey = k.subarray(32, 64), check = k.subarray(64, 66);
+  const blocks = Math.ceil(data.length / 16);
+  const counters = Buffer.alloc(blocks * 16);
+  for (let i = 0; i < blocks; i++) counters.writeUInt32LE((i + 1) >>> 0, i * 16);
+  const ecb = createCipheriv('aes-256-ecb', key, null);
+  ecb.setAutoPadding(false);
+  const stream = ecb.update(counters);
+  const out = Buffer.alloc(data.length);
+  for (let i = 0; i < data.length; i++) out[i] = data[i] ^ stream[i];
+  const mac = createHmac('sha1', macKey).update(out).digest().subarray(0, 10);
+  return Buffer.concat([salt, check, out, mac]);
+}
+const aesExtra = (method: number) => { const x = Buffer.alloc(11); x.writeUInt16LE(0x9901, 0); x.writeUInt16LE(7, 2); x.writeUInt16LE(2, 4); x.write('AE', 6, 'latin1'); x.writeUInt8(3, 8); x.writeUInt16LE(method, 9); return x; };
+
+export function zip(files: { name: string; data: Buffer | string }[], when = new Date(), password?: string) {
   const parts: Buffer[] = [];
   const central: Buffer[] = [];
   let offset = 0;
@@ -32,37 +52,41 @@ export function zip(files: { name: string; data: Buffer | string }[], when = new
     const raw = typeof f.data === 'string' ? Buffer.from(f.data, 'utf8') : f.data;
     const packed = deflateRawSync(raw);
     const useDeflate = packed.length < raw.length;
-    const body = useDeflate ? packed : raw;
+    const method = useDeflate ? 8 : 0;
+    const body = password ? aes(useDeflate ? packed : raw, password) : useDeflate ? packed : raw;
+    const extra = password ? aesExtra(method) : Buffer.alloc(0);
     const name = Buffer.from(f.name, 'utf8');
-    const crc = crc32(raw);
+    const crc = password ? 0 : crc32(raw); // AE-2 : l'empreinte HMAC remplace le CRC
+    const flags = 0x0800 | (password ? 1 : 0); // noms en UTF-8, fichier chiffré
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0x0800, 6); // noms en UTF-8
-    local.writeUInt16LE(useDeflate ? 8 : 0, 8);
+    local.writeUInt16LE(password ? 51 : 20, 4);
+    local.writeUInt16LE(flags, 6);
+    local.writeUInt16LE(password ? 99 : method, 8);
     local.writeUInt16LE(time, 10);
     local.writeUInt16LE(date, 12);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(body.length, 18);
     local.writeUInt32LE(raw.length, 22);
     local.writeUInt16LE(name.length, 26);
-    local.writeUInt16LE(0, 28);
-    parts.push(local, name, body);
+    local.writeUInt16LE(extra.length, 28);
+    parts.push(local, name, extra, body);
     const c = Buffer.alloc(46);
     c.writeUInt32LE(0x02014b50, 0);
-    c.writeUInt16LE(20, 4);
-    c.writeUInt16LE(20, 6);
-    c.writeUInt16LE(0x0800, 8);
-    c.writeUInt16LE(useDeflate ? 8 : 0, 10);
+    c.writeUInt16LE(password ? 51 : 20, 4);
+    c.writeUInt16LE(password ? 51 : 20, 6);
+    c.writeUInt16LE(flags, 8);
+    c.writeUInt16LE(password ? 99 : method, 10);
     c.writeUInt16LE(time, 12);
     c.writeUInt16LE(date, 14);
     c.writeUInt32LE(crc, 16);
     c.writeUInt32LE(body.length, 20);
     c.writeUInt32LE(raw.length, 24);
     c.writeUInt16LE(name.length, 28);
+    c.writeUInt16LE(extra.length, 30);
     c.writeUInt32LE(offset, 42);
-    central.push(c, name);
-    offset += local.length + name.length + body.length;
+    central.push(c, name, extra);
+    offset += local.length + name.length + extra.length + body.length;
   }
   const dir = Buffer.concat(central);
   const end = Buffer.alloc(22);
