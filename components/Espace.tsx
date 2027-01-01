@@ -175,6 +175,7 @@ function PlanningEmp({ me, start, setStart }: any) {
         </div>
       )}
       <div className="mute small">Vous voyez la dernière version publiée par votre responsable.</div>
+      {d && <Missions list={d.missions} reload={load} />}
       {d && <Offers list={d.offers} taken={d.mySwaps.filter((w: any) => !w.mine)} reload={load} />}
       {d?.leave && (
         <div className="card row between" style={{ gap: 8 }}>
@@ -502,6 +503,28 @@ function Availability({ list, reload }: { list: any[]; reload: () => Promise<voi
           </div>
         </div>
       )}
+      <div className="err" role="alert">{a.err}</div>
+    </div>
+  );
+}
+
+/** Les missions à pourvoir : on dit qu'on est disponible, le responsable choisit ; l'horaire arrive alors dans le planning. */
+function Missions({ list, reload }: { list: any[]; reload: () => Promise<void> }) {
+  const a = useAction();
+  if (!list?.length) return null;
+  const state: Record<string, [string, string]> = { applied: ['Vous êtes proposé · en attente', 'var(--gold2)'], chosen: ['Vous êtes choisi : l’horaire est dans votre planning', 'var(--ok)'], not_chosen: ['Pourvue par quelqu’un d’autre', 'var(--mute)'] };
+  return (
+    <div className="card line stack" style={{ gap: 10, borderColor: 'var(--gold2)' }}>
+      <h3>Missions à pourvoir</h3>
+      {list.map((m) => (
+        <div key={m.id} className="stack" style={{ gap: 4, paddingTop: 8, borderTop: '1px solid var(--line)' }}>
+          <div><b>{cap(rangeText(m.day, m.day))}, {m.start}–{m.end}</b> <span className="mute small">· {m.poste === '*' ? 'toute l’équipe' : m.poste}{m.places > 1 ? ` · ${m.places} places` : ''}</span></div>
+          {m.note && <div className="soft small">« {m.note} »</div>}
+          {m.mine && state[m.mine] && <div className="small" style={{ color: state[m.mine][1], fontWeight: 600 }}>{state[m.mine][0]}</div>}
+          {m.status === 'open' && (!m.mine || m.mine === 'withdrawn') && <div><button type="button" className="btn gold small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/employee', { action: 'mission-apply', id: m.id }); await reload(); })}>Je suis disponible</button></div>}
+          {m.status === 'open' && m.mine === 'applied' && <div><button type="button" className="btn small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/employee', { action: 'mission-withdraw', id: m.id }); await reload(); })}>Je ne suis plus disponible</button></div>}
+        </div>
+      ))}
       <div className="err" role="alert">{a.err}</div>
     </div>
   );

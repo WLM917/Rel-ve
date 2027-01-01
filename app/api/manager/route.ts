@@ -147,7 +147,22 @@ async function weekView(c: Ctx, start: string) {
       return [...mine].flatMap((id) => weekDays(start).flatMap((day) => unavailOn(list, id, day).map((x) => ({ user_id: id, day, text: unavailText(x), whole: !x.t_start }))));
     })(),
     swaps: await swapsOf(c),
+    missions: await missionsOf(c),
   };
+}
+
+// Les missions d'extras à venir (et celles pourvues depuis peu), avec les personnes qui se sont proposées.
+async function missionsOf(c: Ctx) {
+  const ms = await q<any>(`select id, day, t_start, t_end, poste, places, note, status from missions
+                            where org_id = $1 and day >= $2 and status in ('open', 'filled') order by day, t_start limit 40`, [c.org, today()]);
+  if (!ms.length) return [];
+  const apps = await q<any>(`select a.mission_id, a.user_id, a.status, u.name, u.poste, u.contract, u.weekly_hours from mission_applicants a join users u on u.id = a.user_id
+                              where a.mission_id = any($1::uuid[]) and a.status <> 'withdrawn' and u.active order by a.created_at`, [ms.map((m) => m.id)]);
+  return ms.filter((m) => m.poste === '*' || c.all || c.postes.includes(normPoste(m.poste))).map((m) => ({
+    id: m.id, day: m.day, start: m.t_start, end: m.t_end, poste: m.poste, places: m.places, note: m.note, status: m.status,
+    applicants: apps.filter((a) => a.mission_id === m.id && sees(c, { id: a.user_id, poste: a.poste }))
+      .map((a) => ({ userId: a.user_id, name: a.name, poste: a.poste, status: a.status, extra: Number(a.weekly_hours) === 0 })),
+  }));
 }
 
 const unavailOf = (orgId: string) => q<Unavail>('select id, user_id, weekday, day, t_start, t_end, note from unavailability where org_id = $1', [orgId]);
@@ -1193,6 +1208,71 @@ export const POST = guard(async (req) => {
       }
       await audit(c, { type: 'hours-validated', day: start, summary: `Heures validées · ${people.length} ${people.length > 1 ? 'personnes' : 'personne'}, semaine ${weekLabel(start)}` });
       return ok({ count: people.length });
+    }
+
+    case 'mission-create': {
+      // Publier une mission : un horaire à pourvoir, envoyé aux personnes du poste (ou à toute l'équipe) libres ce jour-là.
+      if (!isDate(b.day) || b.day < today()) throw new UserError('Choisissez un jour à venir.');
+      if (!isTime(b.start) || !isTime(b.end) || b.start === b.end) throw new UserError('Indiquez l’horaire de la mission.');
+      const everyone = b.to === 'all';
+      const poste = everyone ? '*' : str(b.poste, 40);
+      if (!poste) throw new UserError('Indiquez le poste.');
+      if (!everyone && !c.all && !c.postes.includes(normPoste(poste))) throw new UserError('Ce poste n’est pas dans votre équipe.');
+      const places = Math.round(Number(b.places) || 1);
+      if (!(places >= 1 && places <= 20)) throw new UserError('De 1 à 20 places.');
+      const open = await one<{ n: number }>(`select count(*)::int as n from missions where org_id = $1 and status = 'open' and day >= $2`, [org, today()]);
+      if ((open?.n ?? 0) >= 30) throw new UserError('30 missions ouvertes au plus.');
+      const m = await one<{ id: string }>(`insert into missions(org_id, day, t_start, t_end, poste, places, note, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id`,
+        [org, b.day, b.start, b.end, poste, places, str(b.note, 200), c.u.id]);
+      const who = (await q<{ id: string; poste: string }>(
+        `select u.id, u.poste from users u where u.org_id = $1 and u.role = 'employee' and u.active and u.id <> $2
+            and not exists (select 1 from shifts s where s.user_id = u.id and s.day = $3 and (s.d_on or s.p_on))
+            and not exists (select 1 from absences x where x.user_id = u.id and x.day = $3)
+            and (u.contract <> 'interim' or (u.mission_start <= $3 and u.mission_end >= $3))`, [org, c.u.id, b.day]))
+        .filter((u) => everyone || samePoste(u.poste || '', poste));
+      await sendPush(who.map((u) => u.id), { title: 'Mission à pourvoir', body: `${cap(rangeText(b.day, b.day))}, ${b.start}–${b.end}${everyone ? '' : ` · ${poste}`}. Dites si vous êtes disponible.`, url: '/espace#planning' }, originOf(req)).catch(() => 0);
+      await audit(c, { type: 'mission-created', day: b.day, summary: `Mission publiée · ${everyone ? 'toute l’équipe' : poste}`, after: `${shortDay(b.day)} ${b.start}–${b.end}, ${places} place${places > 1 ? 's' : ''}` });
+      return ok({ id: m!.id, sent: who.length });
+    }
+
+    case 'mission-choose': {
+      // Choisir parmi les personnes qui se sont proposées : l'horaire est ajouté et publié dans leur planning, elles sont prévenues.
+      const m = await one<any>('select * from missions where id::text = $1 and org_id = $2', [String(b.id || ''), org]);
+      if (!m || m.status === 'cancelled') throw new UserError('Mission introuvable.');
+      const ids: string[] = [...new Set<string>((Array.isArray(b.userIds) ? b.userIds : []).map(String))];
+      if (!ids.length) throw new UserError('Choisissez au moins une personne.');
+      const chosen = (await q<{ user_id: string }>(`select user_id from mission_applicants where mission_id = $1 and status = 'chosen'`, [m.id])).length;
+      if (chosen + ids.length > m.places) throw new UserError(`${m.places} place${m.places > 1 ? 's' : ''} pour cette mission.`);
+      const people = [];
+      for (const id of ids) {
+        const e = await employeeOf(c, id);
+        if (!(await one(`select 1 from mission_applicants where mission_id = $1 and user_id = $2 and status = 'applied'`, [m.id, e.id]))) throw new UserError(`${e.name} ne s'est pas proposé.`);
+        if (await one('select 1 from shifts where user_id = $1 and day = $2 and (d_on or p_on)', [e.id, m.day])) throw new UserError(`${e.name} travaille déjà ce jour-là.`);
+        people.push(e);
+      }
+      const when = `${rangeText(m.day, m.day)}, ${m.t_start}–${m.t_end}`;
+      await tx(async (k) => {
+        for (const e of people) {
+          await k.query(`insert into shifts(org_id, user_id, day, d_start, d_end, d_label, p_on, p_start, p_end, p_label) values ($1, $2, $3, $4, $5, 'Mission', true, $4, $5, 'Mission')`, [org, e.id, m.day, m.t_start, m.t_end]);
+          await k.query(`update mission_applicants set status = 'chosen' where mission_id = $1 and user_id = $2`, [m.id, e.id]);
+          await k.query('insert into notifications(org_id, user_id, week_start, title, body) values ($1, $2, null, $3, $4)', [org, e.id, 'Mission confirmée', `Vous êtes choisi ${when}. L’horaire est dans votre planning.`]);
+        }
+        if (chosen + people.length >= m.places) {
+          await k.query(`update missions set status = 'filled' where id = $1`, [m.id]);
+          await k.query(`update mission_applicants set status = 'not_chosen' where mission_id = $1 and status = 'applied'`, [m.id]);
+        }
+      });
+      await sendPush(people.map((e) => e.id), { title: 'Mission confirmée', body: when, url: '/espace#planning' }, originOf(req)).catch(() => 0);
+      await audit(c, { type: 'mission-filled', day: m.day, summary: `Mission attribuée · ${people.map((e) => e.name).join(', ')}`, after: when });
+      return ok({ chosen: people.length, filled: chosen + people.length >= m.places });
+    }
+
+    case 'mission-cancel': {
+      const m = await one<any>(`update missions set status = 'cancelled' where id::text = $1 and org_id = $2 and status = 'open' returning id, day, t_start, t_end`, [String(b.id || ''), org]);
+      if (!m) throw new UserError('Cette mission n’est plus ouverte.');
+      const apps = await q<{ user_id: string }>(`select user_id from mission_applicants where mission_id = $1 and status = 'applied'`, [m.id]);
+      await sendPush(apps.map((x) => x.user_id), { title: 'Mission annulée', body: `${cap(rangeText(m.day, m.day))}, ${m.t_start}–${m.t_end}.`, url: '/espace#planning' }, originOf(req)).catch(() => 0);
+      return ok();
     }
 
     case 'swap-decide': {

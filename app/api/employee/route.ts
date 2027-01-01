@@ -78,6 +78,12 @@ export const GET = guard(async (req) => {
       })(),
       mySwaps: swaps.filter((w) => w.from_user === u.id || w.to_user === u.id)
         .map((w) => ({ id: w.id, shiftId: w.shift_id, day: w.day, start: w.t_start, end: w.t_end, status: w.status, mine: w.from_user === u.id, from: first(w.from_name), to: first(w.to_name) })),
+      missions: (await q<any>(
+        `select m.id, m.day, m.t_start as start, m.t_end as "end", m.poste, m.places, m.note, m.status, a.status as mine
+           from missions m left join mission_applicants a on a.mission_id = m.id and a.user_id = $2
+          where m.org_id = $1 and m.day >= $3 and (m.status = 'open' or a.status in ('applied', 'chosen', 'not_chosen'))
+            and m.status <> 'cancelled' order by m.day, m.t_start limit 20`, [u.org_id, u.id, today()]))
+        .filter((m) => m.poste === '*' || samePoste(m.poste, u.poste || '') || m.mine),
       offers: swaps.filter((w) => w.status === 'open' && w.from_user !== u.id && samePoste(w.from_poste || '', u.poste || ''))
         .map((w) => ({ id: w.id, day: w.day, start: w.t_start, end: w.t_end, note: w.note, from: first(w.from_name) })),
     });
@@ -176,6 +182,22 @@ export const POST = guard(async (req) => {
 
   if (b.action === 'unavail-delete') {
     await q('delete from unavailability where id::text = $1 and user_id = $2', [String(b.id || ''), u.id]);
+    return ok();
+  }
+
+  if (b.action === 'mission-apply' || b.action === 'mission-withdraw') {
+    // Se proposer pour une mission (ou retirer sa proposition tant que le responsable n'a pas choisi).
+    const m = await one<any>(`select * from missions where id::text = $1 and org_id = $2`, [String(b.id || ''), u.org_id]);
+    if (!m || m.status !== 'open' || m.day < today()) throw new UserError('Cette mission n’est plus ouverte.');
+    if (b.action === 'mission-withdraw') {
+      await q(`update mission_applicants set status = 'withdrawn' where mission_id = $1 and user_id = $2 and status = 'applied'`, [m.id, u.id]);
+      return ok();
+    }
+    if (m.poste !== '*' && !samePoste(m.poste, u.poste || '')) throw new UserError('Cette mission est pour un autre poste.');
+    if (await one('select 1 from shifts where user_id = $1 and day = $2 and (d_on or p_on)', [u.id, m.day])) throw new UserError('Vous travaillez déjà ce jour-là.');
+    await q(`insert into mission_applicants(mission_id, user_id) values ($1, $2) on conflict (mission_id, user_id) do update set status = 'applied', created_at = now()
+             where mission_applicants.status = 'withdrawn'`, [m.id, u.id]);
+    await tellBosses(u, { title: 'Disponible pour une mission', body: `${u.name} se propose ${rangeText(m.day, m.day)}, ${m.t_start}–${m.t_end}.`, url: '/gestion#planning' }, originOf(req));
     return ok();
   }
 

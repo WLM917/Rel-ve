@@ -99,7 +99,7 @@ export const focusOf = (day: string, x: any): Focus => ({
 });
 
 /** Les manques de la semaine, jour par jour : qui il faudrait de plus au planning, et pourquoi. Aussi affiché dans le Planning. */
-export function Shortages({ list, onAdd }: { list: any[]; onAdd?: (day: string, x: any) => void }) {
+export function Shortages({ list, onAdd, onMission }: { list: any[]; onAdd?: (day: string, x: any) => void; onMission?: (day: string, x: any) => void }) {
   if (!list?.length) return null;
   return (
     <div className="card line stack" role="status" style={{ gap: 12, borderColor: 'var(--warn)' }}>
@@ -112,7 +112,12 @@ export function Shortages({ list, onAdd }: { list: any[]; onAdd?: (day: string, 
               <span style={{ color: 'var(--warn)', fontWeight: 600 }}>{x.service} · {x.poste} : il en manque {x.gap}</span>
               <span className="soft"> ({x.reason}, {x.planned} prévu{x.planned > 1 ? 's' : ''})</span>
               <div className="mute">{freeText(x.free)}</div>
-              {onAdd && <button type="button" className="btn small" style={{ marginTop: 6 }} onClick={() => onAdd(d.day, x)}>Ajouter quelqu’un au planning</button>}
+              {(onAdd || onMission) && (
+                <div className="row" style={{ gap: 8, marginTop: 6 }}>
+                  {onAdd && <button type="button" className="btn small" onClick={() => onAdd(d.day, x)}>Ajouter quelqu’un au planning</button>}
+                  {onMission && <button type="button" className="btn small" onClick={() => onMission(d.day, x)}>Publier une mission d’extra</button>}
+                </div>
+              )}
             </div>
           ))}
         </div>

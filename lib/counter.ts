@@ -35,6 +35,8 @@ export async function counters(orgId: string, people: Person[]): Promise<Map<str
 
   for (const p of people) {
     const start = starts.get(p.id)!;
+    // Un extra (0 h par semaine) n'a pas d'heures de contrat : pas de compteur d'heures sup ni d'heures dues.
+    if (Number(p.weekly_hours) === 0) { res.set(p.id, { total: 0, from: start, weeks: [], counted: 0, skipped: 0 }); continue; }
     const interim = p.contract === 'interim';
     const byWeek = new Map<string, number>();
     for (const s of sessions.get(p.id) || []) {

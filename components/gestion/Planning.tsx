@@ -19,6 +19,8 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
   const [only, setOnly] = useState<{ label: string; postes: string[] } | null>(focus ? { label: focus.label, postes: focus.postes } : null);
   const focusBox = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<'week' | 'month'>('week');
+  // Une mission d'extra préparée depuis un manque (jour et poste déjà remplis).
+  const [missionDraft, setMissionDraft] = useState<{ day: string; poste: string } | null>(null);
   // Glisser-déposer un horaire : appui long (doigt) ou clic-glisser (souris), puis « Déplacer » ou « Copier ».
   const [drag, setDrag] = useState<{ label: string; x: number; y: number } | null>(null);
   const [drop, setDrop] = useState<{ id: string; label: string; from: string; fromDay: string; userId: string; day: string } | null>(null);
@@ -144,9 +146,10 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
       {d.alerts?.length > 0 && <LawAlerts list={d.alerts} convention={d.convention} />}
       <AbsRequests list={d.absRequests || []} reload={load} />
       <SwapRequests list={d.swaps || []} reload={load} />
+      <MissionsCard list={d.missions || []} presets={d.presets} postes={[...new Set(d.employees.map((e: any) => (e.poste || '').trim()).filter(Boolean))].sort() as string[]} reload={load} draft={missionDraft} clearDraft={() => setMissionDraft(null)} />
       {d.shortages?.length > 0 && (
         <div className="stack" style={{ gap: 6 }}>
-          <Shortages list={d.shortages} onAdd={(day, x) => goFocus(focusOf(day, x))} />
+          <Shortages list={d.shortages} onAdd={(day, x) => goFocus(focusOf(day, x))} onMission={(day, x) => { setMissionDraft({ day, poste: x.postes?.[0] || x.poste }); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />
           {goEffectif && <div className="mute small">Calculé d’après ce qui est réglé dans <button type="button" className="linkish" onClick={goEffectif}>Effectif</button>.</div>}
         </div>
       )}
@@ -823,6 +826,85 @@ function MonthView({ start, only, onOpen }: { start: string; only: { label: stri
         );
       })()}
       <div className="mute small">L’heure de début de chaque horaire (« 7h », « 14h30 » ; « + » s’il y en a plusieurs). Touchez une case pour l’ouvrir dans la semaine.</div>
+    </div>
+  );
+}
+
+/** Missions d'extras : un horaire à pourvoir, envoyé aux personnes du poste libres ce jour-là ; on choisit parmi celles qui se proposent. */
+function MissionsCard({ list, presets, postes, reload, draft, clearDraft }: any) {
+  const a = useAction();
+  const [open, setOpen] = useState(false);
+  const [f, setF] = useState({ day: today(), start: presets?.[0]?.start || '07:00', end: presets?.[0]?.end || '14:30', poste: postes[0] || '', places: 1, note: '', to: 'poste' });
+  const [picked, setPicked] = useState<Record<string, string[]>>({});
+  const [done, setDone] = useState('');
+  useEffect(() => { if (draft) { setF((x) => ({ ...x, day: draft.day, poste: draft.poste })); setOpen(true); clearDraft(); } }, [draft]);
+  const create = () => a.run(async () => {
+    const r = await api('/api/manager', { action: 'mission-create', ...f });
+    setOpen(false); setDone(`Mission publiée : ${r.sent} ${r.sent > 1 ? 'personnes prévenues' : 'personne prévenue'} (celles du poste, libres ce jour-là).`);
+    await reload();
+  });
+  const choose = (m: any) => a.run(async () => {
+    const r = await api('/api/manager', { action: 'mission-choose', id: m.id, userIds: picked[m.id] || [] });
+    setDone(`${r.chosen > 1 ? 'Personnes choisies' : 'Personne choisie'} : l’horaire est ajouté et publié dans ${r.chosen > 1 ? 'leur' : 'son'} planning, ${r.chosen > 1 ? 'elles sont prévenues' : 'elle est prévenue'}.`);
+    await reload();
+  });
+  return (
+    <div className="stack" style={{ gap: 10 }}>
+      {done && <div role="status" className="note">{done}</div>}
+      {list.map((m: any) => {
+        const waiting = m.applicants.filter((x: any) => x.status === 'applied');
+        const chosen = m.applicants.filter((x: any) => x.status === 'chosen');
+        return (
+          <div key={m.id} className="card line stack" style={{ gap: 8, borderColor: m.status === 'open' ? 'var(--gold2)' : 'var(--line2)' }}>
+            <div className="row between" style={{ gap: 8 }}>
+              <div><b>Mission {rangeText(m.day, m.day)}, {m.start}–{m.end}</b> <span className="mute small">· {m.poste === '*' ? 'toute l’équipe' : m.poste} · {chosen.length}/{m.places} pourvue{m.places > 1 ? 's' : ''}</span></div>
+              {m.status === 'open' && <button type="button" className="btn small" disabled={a.busy} onClick={() => a.run(async () => { await api('/api/manager', { action: 'mission-cancel', id: m.id }); await reload(); })}>Annuler la mission</button>}
+            </div>
+            {m.note && <div className="soft small">« {m.note} »</div>}
+            {chosen.length > 0 && <div className="small" style={{ color: 'var(--ok)' }}>Choisi : {chosen.map((x: any) => x.name).join(', ')}</div>}
+            {m.status === 'open' && (waiting.length ? (
+              <>
+                <div className="small soft">Disponibles :</div>
+                {waiting.map((x: any) => (
+                  <label key={x.userId} className="row" style={{ gap: 10, flexWrap: 'nowrap' }}>
+                    <input type="checkbox" style={{ width: 20, height: 20, flexShrink: 0 }} checked={(picked[m.id] || []).includes(x.userId)}
+                      onChange={(e) => setPicked({ ...picked, [m.id]: e.target.checked ? [...(picked[m.id] || []), x.userId] : (picked[m.id] || []).filter((id) => id !== x.userId) })} />
+                    <span>{x.name} <span className="mute small">· {x.poste || '—'}{x.extra ? ' · extra' : ''}</span></span>
+                  </label>
+                ))}
+                <div><button type="button" className="btn gold small" disabled={a.busy || !(picked[m.id] || []).length} onClick={() => choose(m)}>Choisir</button></div>
+              </>
+            ) : <div className="mute small">Personne ne s’est encore proposé.</div>)}
+          </div>
+        );
+      })}
+      {!open ? <div><button type="button" className="btn" onClick={() => { setOpen(true); setDone(''); }}>Publier une mission d’extra</button></div> : (
+        <div className="card stack" style={{ gap: 10 }}>
+          <h3>Publier une mission</h3>
+          <div className="soft small">Un horaire à pourvoir. Les personnes du poste qui ne travaillent pas ce jour-là sont prévenues ; vous choisissez parmi celles qui se proposent. Pour un extra, ajoutez-le d’abord dans Équipe (0 h par semaine) ; son contrat d’extra se fait dans son dossier.</div>
+          <div className="row" style={{ gap: 8 }}>
+            <label className="field" style={{ flex: '1 1 150px' }}>Jour<input className="input" type="date" min={today()} value={f.day} onChange={(e) => setF({ ...f, day: e.target.value })} /></label>
+            <label className="field" style={{ width: 120 }}>De<input className="input" type="time" value={f.start} onChange={(e) => setF({ ...f, start: e.target.value })} /></label>
+            <label className="field" style={{ width: 120 }}>À<input className="input" type="time" value={f.end} onChange={(e) => setF({ ...f, end: e.target.value })} /></label>
+          </div>
+          {presets?.length > 0 && <div className="chips">{presets.slice(0, 6).map((p: any) => <button key={p.label + p.start} type="button" className="chip" aria-pressed={f.start === p.start && f.end === p.end} onClick={() => setF({ ...f, start: p.start, end: p.end })}>{p.label} {p.start}–{p.end}</button>)}</div>}
+          <div className="chips">
+            <button type="button" className="chip" aria-pressed={f.to === 'poste'} onClick={() => setF({ ...f, to: 'poste' })}>Un poste</button>
+            <button type="button" className="chip" aria-pressed={f.to === 'all'} onClick={() => setF({ ...f, to: 'all' })}>Toute l’équipe</button>
+          </div>
+          <div className="row" style={{ gap: 8 }}>
+            {f.to === 'poste' && <label className="field" style={{ flex: '1 1 180px' }}>Poste<input className="input" list="mission-postes" value={f.poste} maxLength={40} onChange={(e) => setF({ ...f, poste: e.target.value })} /></label>}
+            <label className="field" style={{ width: 110 }}>Places<input className="input" type="number" min={1} max={20} value={f.places} onChange={(e) => setF({ ...f, places: Number(e.target.value) })} /></label>
+          </div>
+          <datalist id="mission-postes">{postes.map((p: string) => <option key={p} value={p} />)}</datalist>
+          <input className="input" placeholder="Un mot (facultatif, ex. banquet de 120 couverts)" maxLength={200} value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} />
+          <div className="row" style={{ gap: 8 }}>
+            <button type="button" className="btn gold" disabled={a.busy} onClick={create}>Publier et prévenir</button>
+            <button type="button" className="btn" onClick={() => setOpen(false)}>Annuler</button>
+          </div>
+        </div>
+      )}
+      <div className="err" role="alert">{a.err}</div>
     </div>
   );
 }
