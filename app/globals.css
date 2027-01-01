@@ -185,3 +185,15 @@ label.field { display: flex; flex-direction: column; gap: 5px; font-size: 15px; 
 
 /* Indisponibilité dite par l'employé, dans une case du planning. */
 .cell .unav { display: block; margin-top: 3px; font-size: 11px; font-weight: 600; color: var(--warn); opacity: .9; }
+
+/* Glisser-déposer un horaire : l'horaire se soulève et suit le doigt. */
+.cell .s[data-shift] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; cursor: grab; }
+.drag-ghost { position: fixed; z-index: 80; pointer-events: none; background: var(--gold2); color: #1b1408; font-weight: 700; font-size: 13px; padding: 6px 10px; border-radius: 10px; box-shadow: 0 8px 24px #0009; }
+/* Planning du mois : des cases étroites, une par jour. */
+.plan.month th, .plan.month td { padding: 2px; min-width: 34px; }
+.plan.month th.who { min-width: 150px; }
+.plan.month .mc { width: 34px; height: 34px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--soft); font-size: 11px; font-weight: 700; padding: 0; cursor: pointer; }
+.plan.month .mc.on { background: #e9c97822; color: var(--gold2); border-color: #e9c97855; }
+.plan.month .mc.dirty { border-color: var(--warn); }
+.plan.month .mc:disabled { opacity: .35; cursor: default; }
+.abs-mini { color: #a9cdf5; font-size: 10px; }

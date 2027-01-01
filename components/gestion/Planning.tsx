@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { dayMonth, fmtDay, longDay, mondayOf, shortDay, today } from '@/lib/util';
+import { addDays, dayMonth, fmtDay, longDay, mondayOf, shortDay, today } from '@/lib/util';
 import { nameKey, parseDate, parsePlanning, parseTable } from '@/lib/importPlanning';
 import { RULES } from '@/lib/rules';
 import { api, useAction, WeekNav } from '../ui';
@@ -18,6 +18,61 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
   // Seulement les personnes d'un ou plusieurs postes (choisi ici, ou en arrivant d'Effectif).
   const [only, setOnly] = useState<{ label: string; postes: string[] } | null>(focus ? { label: focus.label, postes: focus.postes } : null);
   const focusBox = useRef<HTMLDivElement>(null);
+  const [mode, setMode] = useState<'week' | 'month'>('week');
+  // Glisser-déposer un horaire : appui long (doigt) ou clic-glisser (souris), puis « Déplacer » ou « Copier ».
+  const [drag, setDrag] = useState<{ label: string; x: number; y: number } | null>(null);
+  const [drop, setDrop] = useState<{ id: string; label: string; from: string; fromDay: string; userId: string; day: string } | null>(null);
+  const dragged = useRef(false);
+  const grid = useRef<HTMLDivElement>(null);
+  const cur = useRef<{ id: string; label: string; userId: string; day: string; x0: number; y0: number; on: boolean; timer?: any; x: number; y: number } | null>(null);
+  const finishDrag = () => {
+    const st = cur.current; cur.current = null;
+    if (!st?.on) return;
+    setDrag(null);
+    dragged.current = true; setTimeout(() => { dragged.current = false; }, 400);
+    const el = document.elementFromPoint(st.x, st.y)?.closest('[data-cell]') as HTMLElement | null;
+    if (el && el.dataset.user && el.dataset.day && !(el.dataset.user === st.userId && el.dataset.day === st.day))
+      setDrop({ id: st.id, label: st.label, from: st.userId, fromDay: st.day, userId: el.dataset.user, day: el.dataset.day });
+  };
+  const chipAt = (t: EventTarget | null) => {
+    const chip = (t as HTMLElement | null)?.closest?.('[data-shift]') as HTMLElement | null;
+    const cell = chip?.closest('[data-cell]') as HTMLElement | null;
+    return chip && cell ? { id: chip.dataset.shift!, label: chip.dataset.label || '', userId: cell.dataset.user!, day: cell.dataset.day! } : null;
+  };
+  useEffect(() => {
+    const g = grid.current;
+    if (!g) return;
+    const start = (e: TouchEvent) => {
+      const c = chipAt(e.target); if (!c || e.touches.length !== 1) return;
+      const t0 = e.touches[0];
+      cur.current = { ...c, x0: t0.clientX, y0: t0.clientY, x: t0.clientX, y: t0.clientY, on: false };
+      cur.current.timer = setTimeout(() => { if (cur.current) { cur.current.on = true; setDrag({ label: c.label, x: cur.current.x, y: cur.current.y }); navigator.vibrate?.(15); } }, 350);
+    };
+    const move = (e: TouchEvent) => {
+      const st = cur.current; if (!st) return;
+      const t0 = e.touches[0]; st.x = t0.clientX; st.y = t0.clientY;
+      if (st.on) { e.preventDefault(); setDrag({ label: st.label, x: st.x, y: st.y }); }
+      else if (Math.hypot(st.x - st.x0, st.y - st.y0) > 10) { clearTimeout(st.timer); cur.current = null; }
+    };
+    const end = () => { if (cur.current && !cur.current.on) { clearTimeout(cur.current.timer); cur.current = null; } else finishDrag(); };
+    g.addEventListener('touchstart', start, { passive: true });
+    g.addEventListener('touchmove', move, { passive: false });
+    g.addEventListener('touchend', end); g.addEventListener('touchcancel', end);
+    return () => { g.removeEventListener('touchstart', start); g.removeEventListener('touchmove', move); g.removeEventListener('touchend', end); g.removeEventListener('touchcancel', end); };
+  });
+  const mouseDown = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    const c = chipAt(e.target); if (!c) return;
+    cur.current = { ...c, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, on: false };
+    const mv = (ev: PointerEvent) => {
+      const st = cur.current; if (!st) return;
+      st.x = ev.clientX; st.y = ev.clientY;
+      if (!st.on && Math.hypot(st.x - st.x0, st.y - st.y0) > 6) st.on = true;
+      if (st.on) setDrag({ label: st.label, x: st.x, y: st.y });
+    };
+    const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); finishDrag(); };
+    window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+  };
   useEffect(() => { if (focus) setOnly({ label: focus.label, postes: focus.postes }); }, [focus]);
   useEffect(() => { if (focus && d) focusBox.current?.scrollIntoView({ block: 'start' }); }, [focus, !!d]);
   const [sel, setSel] = useState<Sel>(null);
@@ -43,9 +98,17 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
   return (
     <div className="stack" style={{ gap: 18 }}>
       <div className="row between">
-        <h1>Planning {d.label}</h1>
-        <WeekNav start={start} onChange={setStart} />
+        <h1>Planning {mode === 'week' ? d.label : 'du mois'}</h1>
+        <div className="row" style={{ gap: 10 }}>
+          <div className="chips" role="group" aria-label="Affichage">
+            <button type="button" className="chip" aria-pressed={mode === 'week'} onClick={() => setMode('week')}>Semaine</button>
+            <button type="button" className="chip" aria-pressed={mode === 'month'} onClick={() => setMode('month')}>Mois</button>
+          </div>
+          {mode === 'week' && <WeekNav start={start} onChange={setStart} />}
+        </div>
       </div>
+      {mode === 'month' && <MonthView start={start} only={only} onOpen={(userId: string, day: string) => { setStart(mondayOf(day)); setMode('week'); setSel({ userId, day }); }} />}
+      {mode === 'week' && <>
 
       <div className="row between">
         <div className="row">
@@ -119,7 +182,7 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
             {d.canImport && <button className="btn" onClick={() => setImporting(true)}>Importer mon planning (Excel)</button>}</div>
         </div>
       ) : (
-        <div className="scroll card" style={{ padding: 0 }}>
+        <div className="scroll card" style={{ padding: 0 }} ref={grid} onPointerDown={mouseDown}>
           <table className="plan">
             <thead>
               <tr>
@@ -144,12 +207,12 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
                     const ok = inMission(e, day) && !notYet;
                     const pressed = !!sel && sel.userId === e.id && sel.day === day;
                     return (
-                      <td key={day} style={day === hot ? { background: '#241e12' } : undefined}>
+                      <td key={day} data-cell="" data-user={e.id} data-day={day} style={day === hot ? { background: '#241e12' } : undefined}>
                         <button type="button" className={`cell${ok ? '' : notYet ? ' soon' : ' off'}`} disabled={!ok} aria-pressed={pressed}
-                          aria-label={notYet ? `${e.name}, ${longDay(day)} : débute le ${dayMonth(e.hire_date)}` : `${e.name}, ${longDay(day)}`} onClick={() => setSel({ userId: e.id, day })}>
+                          aria-label={notYet ? `${e.name}, ${longDay(day)} : débute le ${dayMonth(e.hire_date)}` : `${e.name}, ${longDay(day)}`} onClick={() => { if (!dragged.current) setSel({ userId: e.id, day }); }}>
                           {notYet ? <span>Débute le<small>{fmtDay(e.hire_date, { day: 'numeric', month: 'short' })}</small></span> : !ok ? <span>Hors mission</span> : list.length === 0 ? (abs ? <span className="abs" title="Absence">{abs.code}</span> : asked ? null : <span>Repos</span>) : list.map((s: any) => (
                             s.d_on
-                              ? <span key={s.id} className={`s${s.dirty ? ' dirty' : ''}`}>{s.d_label || 'Service'}<small>{s.d_start} – {s.d_end}</small></span>
+                              ? <span key={s.id} data-shift={s.id} data-label={`${s.d_start}–${s.d_end}`} className={`s${s.dirty ? ' dirty' : ''}`}>{s.d_label || 'Service'}<small>{s.d_start} – {s.d_end}</small></span>
                               : <span key={s.id} className="s gone">Retiré<small>{s.p_start} – {s.p_end}</small></span>
                           ))}
                           {ok && asked && <span className="abs asked" title={`Demande de ${asked.label.toLowerCase()} en attente`}>{asked.code} ?</span>}
@@ -164,7 +227,35 @@ export function Planning({ start, setStart, goTeam, goEffectif, focus, setFocus 
           </table>
         </div>
       )}
-      <div className="mute small">Les cases entourées en orange ne sont pas encore publiées : vos employés voient l'ancienne version jusqu'à ce que vous cliquiez sur « Publier ».</div>
+      <div className="mute small">Les cases entourées en orange ne sont pas encore publiées : vos employés voient l'ancienne version jusqu'à ce que vous cliquiez sur « Publier ». Pour déplacer ou copier un horaire, appuyez longuement dessus (ou cliquez-glissez) et déposez-le dans une autre case.</div>
+      </>}
+      {drag && <div className="drag-ghost" style={{ left: drag.x + 10, top: drag.y + 10 }}>{drag.label}</div>}
+      {drop && (() => {
+        const to = d.employees.find((e: any) => e.id === drop.userId), from = d.employees.find((e: any) => e.id === drop.from);
+        const go = (copy: boolean) => a.run(async () => {
+          const r = await api('/api/manager', { action: 'shift-move', id: drop.id, userId: drop.userId, day: drop.day, copy });
+          setDrop(null);
+          setMsg(`Horaire ${copy ? 'copié' : 'déplacé'} (à publier).${r.warning ? ` ${r.warning}` : ''}`);
+          await load();
+        });
+        return (
+          <>
+            <button className="shade" aria-label="Annuler" onClick={() => setDrop(null)} />
+            <div className="sheet" role="dialog" aria-label="Déplacer ou copier l'horaire">
+              <div className="in stack" style={{ gap: 12 }}>
+                <h2>{drop.label}</h2>
+                <div className="soft">De {from?.name} ({shortDay(drop.fromDay)}) vers <b>{to?.name}</b>, {longDay(drop.day).toLowerCase()}.</div>
+                <div className="row" style={{ gap: 8 }}>
+                  <button type="button" className="btn gold" disabled={a.busy} onClick={() => go(false)}>Déplacer ici</button>
+                  <button type="button" className="btn" disabled={a.busy} onClick={() => go(true)}>Copier ici</button>
+                  <button type="button" className="btn" onClick={() => setDrop(null)}>Annuler</button>
+                </div>
+                <div className="err" role="alert">{a.err}</div>
+              </div>
+            </div>
+          </>
+        );
+      })()}
 
       {importing && (
         <ImportPanel close={() => setImporting(false)} done={(r: any) => {
@@ -667,6 +758,71 @@ function SwapRequests({ list, reload }: { list: any[]; reload: () => Promise<voi
         </div>
       ))}
       <div className="err" role="alert">{a.err}</div>
+    </div>
+  );
+}
+
+/** Le planning du mois : une colonne par jour ; toucher une case ouvre la semaine sur ce jour, avec l'horaire de la personne. */
+function MonthView({ start, only, onOpen }: { start: string; only: { label: string; postes: string[] } | null; onOpen: (userId: string, day: string) => void }) {
+  // Le mois de la semaine affichée (celui d'aujourd'hui si la semaine le contient).
+  const [month, setMonth] = useState(today() >= start && today() <= addDays(start, 6) ? today().slice(0, 7) : start.slice(0, 7));
+  const [m, setM] = useState<any>(null);
+  const a = useAction();
+  useEffect(() => { setM(null); api(`/api/manager?view=month&month=${month}`).then(setM).catch((e) => a.setErr(e.message)); }, [month]);
+  const go = (n: number) => setMonth(new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7) - 1 + n, 1)).toISOString().slice(0, 7));
+  const label = new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(month + '-15T12:00:00Z'));
+  const t = today();
+  const h = (x: string) => x.replace(/^0/, '').replace(':00', 'h').replace(':', 'h');
+  return (
+    <div className="stack" style={{ gap: 10 }}>
+      <div className="row" style={{ gap: 10 }}>
+        <button type="button" className="btn small" aria-label="Mois précédent" onClick={() => go(-1)}>‹</button>
+        <b style={{ minWidth: 150, textAlign: 'center', textTransform: 'capitalize' }}>{label}</b>
+        <button type="button" className="btn small" aria-label="Mois suivant" onClick={() => go(1)}>›</button>
+      </div>
+      {!m ? <p className="mute">{a.err || 'Chargement…'}</p> : (() => {
+        const people = only ? m.employees.filter((e: any) => only.postes.some((p) => samePoste(p, e.poste || ''))) : m.employees;
+        const count = m.days.map((day: string) => people.filter((e: any) => m.shifts.some((s: any) => s.user_id === e.id && s.day === day)).length);
+        return (
+          <div className="scroll card" style={{ padding: 0 }}>
+            <table className="plan month">
+              <thead>
+                <tr>
+                  <th style={{ textAlign: 'left', paddingLeft: 12 }}>Équipe</th>
+                  {m.days.map((day: string, i: number) => {
+                    const wd = new Date(day + 'T12:00:00Z').getUTCDay();
+                    return <th key={day} className={day === t ? 'today' : ''} style={{ color: m.holidays[i] ? 'var(--gold2)' : wd === 0 || wd === 6 ? 'var(--soft)' : undefined }} title={m.holidays[i] || longDay(day)}>
+                      {'dlmmjvs'[wd].toUpperCase()}<small style={{ display: 'block' }}>{Number(day.slice(8))}</small></th>;
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {people.map((e: any) => (
+                  <tr key={e.id}>
+                    <th scope="row" className="who">{e.name}<small>{e.poste || '—'}</small></th>
+                    {m.days.map((day: string) => {
+                      const list = m.shifts.filter((s: any) => s.user_id === e.id && s.day === day);
+                      const abs = m.absences.find((x: any) => x.user_id === e.id && x.day === day);
+                      const off = (e.contract === 'interim' && (day < e.mission_start || day > e.mission_end)) || (e.hire_date && day < e.hire_date);
+                      return (
+                        <td key={day}>
+                          <button type="button" className={`mc${list.some((s: any) => s.dirty) ? ' dirty' : ''}${list.length ? ' on' : ''}`} disabled={!!off}
+                            title={`${e.name}, ${longDay(day)}${list.length ? ` : ${list.map((s: any) => `${s.d_start}–${s.d_end}`).join(', ')}` : abs ? ` : ${abs.code}` : ''}`}
+                            onClick={() => onOpen(e.id, day)}>
+                            {off ? '·' : list.length ? h(list[0].d_start) + (list.length > 1 ? '+' : '') : abs ? <span className="abs-mini">{abs.code}</span> : ''}
+                          </button>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+                <tr><th scope="row" className="who">Au planning</th>{count.map((n: number, i: number) => <td key={i} className="num small"><b>{n || ''}</b></td>)}</tr>
+              </tbody>
+            </table>
+          </div>
+        );
+      })()}
+      <div className="mute small">L’heure de début de chaque horaire (« 7h », « 14h30 » ; « + » s’il y en a plusieurs). Touchez une case pour l’ouvrir dans la semaine.</div>
     </div>
   );
 }

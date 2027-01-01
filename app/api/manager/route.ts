@@ -573,6 +573,19 @@ export const GET = guard(async (req) => {
   const start = startOf(p.get('start'));
   switch (p.get('view')) {
     case 'week': return ok(await weekView(c, start));
+    case 'month': {
+      // Le planning du mois : qui travaille quel jour (horaires en cours, publiés ou non), et les absences.
+      const m = /^\d{4}-\d{2}$/.test(p.get('month') || '') ? p.get('month')! : today().slice(0, 7);
+      const from = `${m}-01`, to = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).toISOString().slice(0, 10);
+      const employees = (await activeEmployees(c.org, from, to)).filter((e: any) => sees(c, e));
+      const ids = employees.map((e: any) => e.id);
+      const [shifts, absences] = await Promise.all([
+        q('select id, user_id, day, d_start, d_end, d_label, (not p_on or p_start is distinct from d_start or p_end is distinct from d_end) as dirty from shifts where org_id = $1 and day between $2 and $3 and d_on and user_id = any($4::uuid[]) order by d_start', [c.org, from, to, ids]),
+        q('select user_id, day, code from absences where org_id = $1 and day between $2 and $3 and user_id = any($4::uuid[])', [c.org, from, to, ids]),
+      ]);
+      const days = daysBetween(from, to);
+      return ok({ month: m, days, holidays: days.map((x) => holidayOf(x)), employees: employees.map((e: any) => ({ id: e.id, name: e.name, poste: e.poste, contract: e.contract, hire_date: e.hire_date, mission_start: e.mission_start, mission_end: e.mission_end })), shifts, absences });
+    }
     case 'team': return ok({
       team: await team(c), requests: await requests(c.org),
       direction: await q("select id, name from users where org_id = $1 and role = 'manager' and active order by created_at", [c.org]),
@@ -699,6 +712,31 @@ export const POST = guard(async (req) => {
       }
       const un = clashOf(await q<Unavail>('select id, user_id, weekday, day, t_start, t_end, note from unavailability where user_id = $1', [e.id]), e.id, b.day, b.start, b.end);
       return ok({ id: savedId, warning: un ? `${e.name.split(' ')[0]} a indiqué ne pas être disponible ${unavailText(un)}.` : null });
+    }
+
+    case 'shift-move': {
+      // Glisser-déposer : déplacer ou copier un horaire vers une autre case (autre jour, autre personne). Reste à publier.
+      const src = await one<any>(`select s.id, s.user_id, s.day, s.d_start, s.d_end, s.d_label, s.p_on, u.poste from shifts s join users u on u.id = s.user_id
+                                   where s.id::text = $1 and s.org_id = $2 and s.d_on`, [String(b.id || ''), org]);
+      if (!src || !sees(c, { id: src.user_id, poste: src.poste })) throw new UserError('Horaire introuvable.');
+      const e = await employeeOf(c, b.userId);
+      if (!isDate(b.day)) throw new UserError('Jour invalide.');
+      if (e.contract === 'interim' && ((e as any).mission_start > b.day || (e as any).mission_end < b.day)) throw new UserError(`${e.name} n'est pas en mission ce jour-là.`);
+      if ((e as any).hire_date && b.day < (e as any).hire_date) throw new UserError(`${e.name} débute le ${dayMonth((e as any).hire_date)}.`);
+      if (await one('select 1 from absences where user_id = $1 and day = $2', [e.id, b.day])) throw new UserError(`${e.name} est absent ce jour-là.`);
+      if (src.user_id === e.id && src.day === b.day && !b.copy) return ok({ moved: false });
+      const who = await one<{ name: string }>('select name from users where id = $1', [src.user_id]);
+      await tx(async (k) => {
+        await k.query('insert into shifts(org_id, user_id, day, d_start, d_end, d_label) values ($1, $2, $3, $4, $5, $6)', [org, e.id, b.day, src.d_start, src.d_end, src.d_label]);
+        if (!b.copy) {
+          if (src.p_on) await k.query('update shifts set d_on = false, updated_at = now() where id = $1', [src.id]);
+          else await k.query('delete from shifts where id = $1', [src.id]);
+        }
+      });
+      await audit(c, { type: b.copy ? 'shift-copied' : 'shift-moved', target: e.id, day: b.day, summary: `Horaire ${b.copy ? 'copié' : 'déplacé'} · ${who?.name} → ${e.name}`,
+        before: `${shortDay(src.day)} ${src.d_start}–${src.d_end}`, after: `${shortDay(b.day)} ${src.d_start}–${src.d_end}` });
+      const un = clashOf(await q<Unavail>('select id, user_id, weekday, day, t_start, t_end, note from unavailability where user_id = $1', [e.id]), e.id, b.day, src.d_start, src.d_end);
+      return ok({ moved: true, warning: un ? `${e.name.split(' ')[0]} a indiqué ne pas être disponible ${unavailText(un)}.` : null });
     }
 
     case 'shift-delete': {
